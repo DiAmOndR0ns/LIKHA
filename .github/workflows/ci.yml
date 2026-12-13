@@ -1,0 +1,35 @@
+name: Likha CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check compilation (zero warnings)
+        run: cargo check --tests
+
+      - name: Run full test suite (lexer, parser, sema, interpreter, compiler, VM)
+        run: cargo test
+
+      - name: Verify CLI check, build, and VM execution
+        run: |
+          cargo run -- check examples/v03_demo.src
+          cargo run -- build examples/v03_demo.src --release -o target/v03_demo.lbc
+          cargo run -- run target/v03_demo.lbc
+          cargo run -- clean

@@ -1,0 +1,25 @@
+# Full v0.1.0 feature demonstration
+let name = "Romar"
+let age = 22
+let active = true
+let n = 05
+if age >= 18:
+    print("Adult")
+else:
+    print("Minor")
+
+let counter = 0
+while counter < 5:
+    print(counter)
+    counter = counter + 1
+
+fn greet(person):
+    print("Hello, " + person)
+
+fn countdown(n):
+    if n > 0:
+        print(n)
+        countdown(n - 1)
+
+greet(name)
+countdown(3)
