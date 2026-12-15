@@ -1,4 +1,4 @@
-# Likha Language Extension for VS Code (`v1.5.0`)
+# Likha Language Extension for VS Code (`v2.0.0`)
 
 Full IDE support for **Likha (`.src`)** — zero `npm` dependencies, powered directly by `likha lsp` and `likha dap`.
 
@@ -18,7 +18,7 @@ From the Likha repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\package-vsix.ps1
-code --install-extension dist\likha-lang-1.5.0.vsix
+code --install-extension dist\likha-lang-2.0.0.vsix
 ```
 
 Or copy directly into VS Code's extensions folder:

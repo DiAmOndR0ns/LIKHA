@@ -58,7 +58,7 @@ struct VarSlot {
 
 #[derive(Debug, Clone)]
 struct LoopLabels {
-    cond_label: String,
+    continue_label: String,
     end_label: String,
 }
 
@@ -146,7 +146,10 @@ impl LlvmEmitter {
         ));
         out.push_str(&format!("target triple = \"{}\"\n\n", self.target.triple()));
 
-        out.push_str("declare i32 @printf(ptr, ...)\n\n");
+        out.push_str("declare i32 @printf(ptr, ...)\n");
+        out.push_str("declare i64 @strlen(ptr)\n");
+        out.push_str("declare i32 @strcmp(ptr, ptr)\n");
+        out.push_str("declare double @llvm.fabs.f64(double)\n\n");
         out.push_str("@.fmt_num = private unnamed_addr constant [7 x i8] c\"%.15g\\0A\\00\"\n");
         out.push_str("@.fmt_str = private unnamed_addr constant [4 x i8] c\"%s\\0A\\00\"\n");
         out.push_str("@.fmt_true = private unnamed_addr constant [6 x i8] c\"true\\0A\\00\"\n");
@@ -465,7 +468,7 @@ impl LlvmEmitter {
                 self.body.push(format!("{}:", body_lbl));
                 self.terminated = false;
                 self.loops.push(LoopLabels {
-                    cond_label: cond_lbl.clone(),
+                    continue_label: cond_lbl.clone(),
                     end_label: end_lbl.clone(),
                 });
                 self.scopes.push(HashMap::new());
@@ -509,7 +512,7 @@ impl LlvmEmitter {
                         line: stmt.line,
                         column: stmt.column,
                     })?
-                    .cond_label
+                    .continue_label
                     .clone();
                 self.body.push(format!("  br label %{}", target));
                 self.terminated = true;
@@ -555,8 +558,12 @@ impl LlvmEmitter {
                 line: stmt.line,
                 column: stmt.column,
             }),
-            StmtKind::For { .. }
-            | StmtKind::ForDestructure { .. }
+            StmtKind::For {
+                var,
+                iterable,
+                body,
+            } => self.emit_for_range_stmt(var, iterable, body, stmt.line, stmt.column),
+            StmtKind::ForDestructure { .. }
             | StmtKind::LetDestructure { .. }
             | StmtKind::IndexAssign { .. }
             | StmtKind::IndexCompoundAssign { .. }
@@ -683,6 +690,11 @@ impl LlvmEmitter {
                         })
                     }
                 };
+                if let Some(intrinsic_val) =
+                    self.try_emit_builtin_intrinsic(fn_name, args, expr.line, expr.column)?
+                {
+                    return Ok(intrinsic_val);
+                }
                 let expected = self.known_fns.get(fn_name).copied().ok_or_else(|| LlvmError {
                     message: format!(
                         "Function '{}' is not a static Likha function (built-ins/closures require '--emit exe').",
@@ -813,11 +825,258 @@ impl LlvmEmitter {
                     column,
                 }),
             },
+            (IrVal::Str(l), IrVal::Str(r)) => match op {
+                BinaryOp::EqualEqual => {
+                    let cmp = self.fresh_tmp("strcmp");
+                    let out = self.fresh_tmp("streq");
+                    self.body
+                        .push(format!("  {} = call i32 @strcmp(ptr {}, ptr {})", cmp, l, r));
+                    self.body
+                        .push(format!("  {} = icmp eq i32 {}, 0", out, cmp));
+                    Ok(IrVal::Bool(out))
+                }
+                BinaryOp::BangEqual => {
+                    let cmp = self.fresh_tmp("strcmp");
+                    let out = self.fresh_tmp("strne");
+                    self.body
+                        .push(format!("  {} = call i32 @strcmp(ptr {}, ptr {})", cmp, l, r));
+                    self.body
+                        .push(format!("  {} = icmp ne i32 {}, 0", out, cmp));
+                    Ok(IrVal::Bool(out))
+                }
+                _ => Err(LlvmError {
+                    message: "Dynamic string concatenation/ordering requires the Likha VM runtime; use '--emit exe'.".to_string(),
+                    line,
+                    column,
+                }),
+            },
             _ => Err(LlvmError {
                 message: "Dynamic string/mixed binary operations require the Likha VM runtime; use '--emit exe'.".to_string(),
                 line,
                 column,
             }),
+        }
+    }
+
+    fn emit_for_range_stmt(
+        &mut self,
+        var: &str,
+        iterable: &Expr,
+        body: &[Stmt],
+        line: usize,
+        column: usize,
+    ) -> Result<(), LlvmError> {
+        let range_args = match &iterable.kind {
+            ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Identifier(n) if n == "range")
+                    && (1..=3).contains(&args.len()) =>
+            {
+                args
+            }
+            _ => {
+                return Err(LlvmError {
+                    message: "LLVM IR backend supports 'for x in range(...)' loops; dynamic iterables require '--emit exe'.".to_string(),
+                    line,
+                    column,
+                })
+            }
+        };
+
+        let expect_num = |val: IrVal| -> Result<String, LlvmError> {
+            match val {
+                IrVal::Number(r) => Ok(r),
+                _ => Err(LlvmError {
+                    message: "range() arguments in LLVM IR backend must be Numbers.".to_string(),
+                    line,
+                    column,
+                }),
+            }
+        };
+
+        let (start_reg, stop_reg, step_reg) = match range_args.len() {
+            1 => (
+                "0.0".to_string(),
+                expect_num(self.emit_expr(&range_args[0])?)?,
+                "1.0".to_string(),
+            ),
+            2 => (
+                expect_num(self.emit_expr(&range_args[0])?)?,
+                expect_num(self.emit_expr(&range_args[1])?)?,
+                "1.0".to_string(),
+            ),
+            _ => (
+                expect_num(self.emit_expr(&range_args[0])?)?,
+                expect_num(self.emit_expr(&range_args[1])?)?,
+                expect_num(self.emit_expr(&range_args[2])?)?,
+            ),
+        };
+
+        let idx_slot = self.fresh_tmp("for.i");
+        self.body.push(format!("  {} = alloca double", idx_slot));
+        self.body
+            .push(format!("  store double {}, ptr {}", start_reg, idx_slot));
+
+        let cond_lbl = self.fresh_label("for.cond");
+        let body_lbl = self.fresh_label("for.body");
+        let step_lbl = self.fresh_label("for.step");
+        let end_lbl = self.fresh_label("for.end");
+
+        let pos_step = self.fresh_tmp("step.pos");
+        self.body
+            .push(format!("  {} = fcmp ogt double {}, 0.0", pos_step, step_reg));
+
+        self.body.push(format!("  br label %{}", cond_lbl));
+        self.body.push(format!("{}:", cond_lbl));
+        self.terminated = false;
+
+        let cur = self.fresh_tmp("for.cur");
+        let cmp_lt = self.fresh_tmp("for.lt");
+        let cmp_gt = self.fresh_tmp("for.gt");
+        let cond = self.fresh_tmp("for.cmp");
+        self.body
+            .push(format!("  {} = load double, ptr {}", cur, idx_slot));
+        self.body
+            .push(format!("  {} = fcmp olt double {}, {}", cmp_lt, cur, stop_reg));
+        self.body
+            .push(format!("  {} = fcmp ogt double {}, {}", cmp_gt, cur, stop_reg));
+        self.body.push(format!(
+            "  {} = select i1 {}, i1 {}, i1 {}",
+            cond, pos_step, cmp_lt, cmp_gt
+        ));
+        self.body.push(format!(
+            "  br i1 {}, label %{}, label %{}",
+            cond, body_lbl, end_lbl
+        ));
+
+        self.body.push(format!("{}:", body_lbl));
+        self.terminated = false;
+        self.loops.push(LoopLabels {
+            continue_label: step_lbl.clone(),
+            end_label: end_lbl.clone(),
+        });
+        self.scopes.push(HashMap::new());
+        self.define_var(
+            var.to_string(),
+            VarSlot {
+                ptr: idx_slot.clone(),
+                ty: IrType::Number,
+            },
+        );
+        for s in body {
+            if !self.terminated {
+                self.emit_stmt(s)?;
+            }
+        }
+        self.scopes.pop();
+        self.loops.pop();
+        if !self.terminated {
+            self.body.push(format!("  br label %{}", step_lbl));
+        }
+
+        self.body.push(format!("{}:", step_lbl));
+        self.terminated = false;
+        let cur2 = self.fresh_tmp("for.cur2");
+        let next = self.fresh_tmp("for.next");
+        self.body
+            .push(format!("  {} = load double, ptr {}", cur2, idx_slot));
+        self.body
+            .push(format!("  {} = fadd double {}, {}", next, cur2, step_reg));
+        self.body
+            .push(format!("  store double {}, ptr {}", next, idx_slot));
+        self.body.push(format!("  br label %{}", cond_lbl));
+
+        self.body.push(format!("{}:", end_lbl));
+        self.terminated = false;
+        Ok(())
+    }
+
+    fn try_emit_builtin_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        line: usize,
+        column: usize,
+    ) -> Result<Option<IrVal>, LlvmError> {
+        match name {
+            "abs" if args.len() == 1 => {
+                let val = self.emit_expr(&args[0])?;
+                match val {
+                    IrVal::Number(r) => {
+                        let out = self.fresh_tmp("abs");
+                        self.body
+                            .push(format!("  {} = call double @llvm.fabs.f64(double {})", out, r));
+                        Ok(Some(IrVal::Number(out)))
+                    }
+                    _ => Err(LlvmError {
+                        message: "abs() requires a Number in LLVM IR backend.".to_string(),
+                        line,
+                        column,
+                    }),
+                }
+            }
+            "min" | "max" if args.len() >= 2 => {
+                let is_min = name == "min";
+                let first = self.emit_expr(&args[0])?;
+                let mut acc = match first {
+                    IrVal::Number(r) => r,
+                    _ => {
+                        return Err(LlvmError {
+                            message: format!(
+                                "{}() requires Number arguments in LLVM IR backend.",
+                                name
+                            ),
+                            line,
+                            column,
+                        })
+                    }
+                };
+                for arg in &args[1..] {
+                    let next = match self.emit_expr(arg)? {
+                        IrVal::Number(r) => r,
+                        _ => {
+                            return Err(LlvmError {
+                                message: format!(
+                                    "{}() requires Number arguments in LLVM IR backend.",
+                                    name
+                                ),
+                                line,
+                                column,
+                            })
+                        }
+                    };
+                    let cmp = self.fresh_tmp("ext.cmp");
+                    let sel = self.fresh_tmp("ext.sel");
+                    let pred = if is_min { "olt" } else { "ogt" };
+                    self.body
+                        .push(format!("  {} = fcmp {} double {}, {}", cmp, pred, next, acc));
+                    self.body.push(format!(
+                        "  {} = select i1 {}, double {}, double {}",
+                        sel, cmp, next, acc
+                    ));
+                    acc = sel;
+                }
+                Ok(Some(IrVal::Number(acc)))
+            }
+            "len" if args.len() == 1 => {
+                let val = self.emit_expr(&args[0])?;
+                match val {
+                    IrVal::Str(ptr) => {
+                        let raw = self.fresh_tmp("strlen");
+                        let out = self.fresh_tmp("len.f");
+                        self.body
+                            .push(format!("  {} = call i64 @strlen(ptr {})", raw, ptr));
+                        self.body
+                            .push(format!("  {} = uitofp i64 {} to double", out, raw));
+                        Ok(Some(IrVal::Number(out)))
+                    }
+                    _ => Err(LlvmError {
+                        message: "len() in LLVM IR backend supports Strings; dynamic collections require '--emit exe'.".to_string(),
+                        line,
+                        column,
+                    }),
+                }
+            }
+            _ => Ok(None),
         }
     }
 

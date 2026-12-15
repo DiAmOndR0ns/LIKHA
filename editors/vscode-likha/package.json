@@ -2,7 +2,7 @@
   "name": "likha-lang",
   "displayName": "Likha Language",
   "description": "Syntax highlighting, Language Server Protocol (LSP) diagnostics, formatting, autocomplete, hover docs, go-to-definition, signature help, DAP debugging, and snippets for Likha (.src).",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "publisher": "likha-lang",
   "engines": {
     "vscode": "^1.75.0"

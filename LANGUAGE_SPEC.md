@@ -1,147 +1,155 @@
-# Likha — Language Specification
+# Likha — Authoritative Language Specification
 
-**Version:** 1.0.0  
-**Implementation:** Rust  
-**Execution model:** Tree-walk interpreter, Stack Bytecode VM (`.lbc`), Standalone Native Executables (`--emit exe`), & LLVM IR (`--emit ll`)  
-**Typing:** Dynamic  
-**Syntax family:** Python-inspired  
-**Purpose:** General-purpose  
-**Source extension:** `.src`  
-**Bytecode extension (planned):** `.lbc`
+**Version:** 2.0.0  
+**Motto:** *Write once. Build anywhere.*  
+**Implementation:** Rust (Tree-Walk Interpreter, Stack Bytecode VM, Standalone Native Executables, LLVM IR Backend)  
+**Source Extension:** `.src`  
+**Bytecode Extension:** `.lbc`
 
-Likha (from the Filipino word for *creation*) is designed to be readable, portable, and extensible.
+Likha (*from the Filipino word for creation*) is a dynamically typed, Python-inspired, general-purpose and backend programming language engineered for clarity, portability, and single-binary deployment across Windows, Linux, and macOS.
 
-## 1. Design principles
+---
 
-- Readable, indentation-based syntax.
-- Minimal punctuation and explicit, consistent rules.
-- Dynamic runtime values.
-- A small core that can be extended without redesigning the implementation.
-- Helpful diagnostics with source line and column information.
+## 1. Lexical Structure
 
-## 2. Syntax decisions
+### 1.1 Line Endings & Indentation
+- Both Unix LF (`\n`) and Windows CRLF (`\r\n`) line endings are normalized identically.
+- Blocks are delimited by `:` followed by increased indentation (`Indent`) and closed on dedentation (`Dedent`). Canonical formatting (`likha fmt`) uses **4 spaces** per indent level.
+- Newlines and indentation changes inside `(...)`, `[...]`, and `{...}` are ignored for multi-line expressions.
+- Blank lines and `# ...` comment lines do not affect indentation state.
 
-### Variables
+### 1.2 Keywords
+`let`, `fn`, `class`, `super`, `return`, `if`, `elif`, `else`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `import`, `as`, `and`, `or`, `true`, `false`, `null`, `print`
+
+### 1.3 Literals
+- **Numbers:** 64-bit IEEE-754 floating-point (`42`, `3.14`).
+- **Strings:** Single-quoted (`'hi'`), double-quoted (`"hi"`), and triple-quoted multi-line (`"""..."""` / `'''...'''`). Supported escapes: `\n`, `\t`, `\r`, `\\`, `\"`, `\'`.
+- **Booleans:** `true`, `false`.
+- **Null:** `null`.
+
+---
+
+## 2. Runtime Types & Truthiness
+
+| Type | Description | Mutability |
+|---|---|---|
+| `Number` | 64-bit float (`f64`) | Immutable |
+| `String` | UTF-8 text | Immutable (in-place buffer append on local `+=`) |
+| `Boolean` | `true` / `false` | Immutable |
+| `Null` | Absence of value (`null`) | Immutable |
+| `List` | Ordered sequence (`[1, 2, 3]`) | Mutable |
+| `Tuple` | Fixed sequence (`()`, `(1,)`, `(a, b)`) | Immutable |
+| `Dict` | Insertion-ordered string-keyed map (`{"a": 1}`) | Mutable |
+| `Function` / `Closure` | First-class lexical functions & lambdas | Immutable |
+| `Class` / `Instance` | Single-inheritance classes & objects | Mutable instance fields |
+| `Module` | Isolated namespace from native, file, or package `import` | Read-only exports |
+| `Database` | Native SQLite handle (`database.connect(...)`) | Stateful handle |
+| `HttpServer` | Native HTTP/1.1 router (`http.create_server()`) | Stateful handle |
+
+### Truthiness
+Only `false` and `null` are falsy. All other values (including `0`, `""`, `[]`, `{}`) are truthy.
+
+---
+
+## 3. Operators & Precedence (Highest to Lowest)
+
+1. Grouping & literals: `(...)`, `[...]`, `{...}`, `fn(...): expr`
+2. Postfix: call `f(x)`, index `a[i]` (negative indexing supported), member access `obj.prop`, `super.method`
+3. Unary: `!`, `-`
+4. Multiplicative: `*`, `/`, `%`
+5. Additive: `+` (numbers, strings, lists), `-`
+6. Membership & comparisons: `in`, `<`, `<=`, `>`, `>=`
+7. Equality: `==`, `!=`
+8. Logical AND: `and` (short-circuiting, returns deciding operand)
+9. Logical OR: `or` (short-circuiting, returns deciding operand)
+
+### Assignments (Statements)
+- Simple assignment: `x = expr`, `arr[i] = expr`, `obj.prop = expr`
+- Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=` on variables, indices, and properties
+- Destructuring: `let (a, b) = pair` and `for (k, v) in items(dict):`
+
+---
+
+## 4. Statements & Control Flow
+
+### Variables & Scoping
+- `let x = expr` binds `x` in the innermost block/function scope (shadowing outer bindings).
+- Reassigning `x = expr` mutates the nearest enclosing binding or errors if undefined.
+- Functions capture enclosing variables by reference (true lexical closures).
+
+### Conditionals & Loops
 ```python
-let name = "Romar"
-let age = 22
-let active = true
-let missing = null
-```
-
-`let` introduces a variable. Reassignment uses `name = value`.
-
-### Output
-```python
-print("Hello, World!")
-print(name)
-```
-
-### Conditions
-```python
-if age >= 18:
-    print("Adult")
+if score >= 90:
+    print("A")
+elif score >= 80:
+    print("B")
 else:
-    print("Minor")
+    print("C")
+
+for i in range(0, 5):
+    if i == 2:
+        continue
+    if i == 4:
+        break
+    print(i)
 ```
 
-### Loops
+### Functions & Lambdas
 ```python
-let count = 0
-while count < 3:
-    print(count)
-    count = count + 1
-```
+fn add(a, b):
+    return a + b
 
-### Functions
+let double = fn(x): x * 2
+```
+Named `fn` declarations support recursion and multi-statement bodies. Inline `fn(params): expr` lambdas evaluate a single expression.
+
+### Classes & Inheritance
 ```python
-fn greet(name):
-    print("Hello, " + name)
+class Animal:
+    fn init(self, name):
+        self.name = name
 
-greet("Romar")
+    fn speak(self):
+        return self.name + " makes a sound"
+
+class Dog(Animal):
+    fn speak(self):
+        return super.speak() + " (woof!)"
 ```
 
-### Comments
-`#` begins a comment that continues to the end of the line.
-
-## 3. Initial value types
-
-| Type | Example |
-|---|---|
-| Number | `42`, `3.14` |
-| String | `"hello"` |
-| Boolean | `true`, `false` |
-| Null | `null` |
-
-Numbers are initially represented as 64-bit floating-point values in the interpreter.
-The runtime may later distinguish integers and floating-point numbers if needed.
-
-## 4. Initial operators
-
-- Arithmetic: `+`, `-`, `*`, `/`
-- Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
-- Unary: `-`, `!`
-- Assignment: `=`
-
-Operator precedence, highest to lowest:
-1. Parentheses
-2. Unary `!` and `-`
-3. `*` and `/`
-4. `+` and `-`
-5. Comparisons
-6. Equality
-
-## 5. Initial grammar (simplified EBNF)
-
-```text
-program       → statement*
-statement     → variable_decl | print_stmt | if_stmt
-              | while_stmt | function_decl | expression_stmt
-variable_decl → "let" IDENTIFIER "=" expression NEWLINE
-print_stmt    → "print" "(" expression ")" NEWLINE
-if_stmt       → "if" expression ":" NEWLINE INDENT statement*
-                ("else" ":" NEWLINE INDENT statement*)?
-while_stmt    → "while" expression ":" NEWLINE INDENT statement*
-function_decl → "fn" IDENTIFIER "(" parameters? ")"
-                ":" NEWLINE INDENT statement*
-expression    → equality
-equality      → comparison (("==" | "!=") comparison)*
-comparison    → term ((">" | ">=" | "<" | "<=") term)*
-term          → factor (("+" | "-") factor)*
-factor        → unary (("*" | "/") unary)*
-unary         → ("!" | "-") unary | primary
-primary       → NUMBER | STRING | BOOLEAN | "null"
-              | IDENTIFIER | "(" expression ")"
+### Error Handling
+```python
+try:
+    let x = 10 / 0
+catch err:
+    print("Caught: " + str(err))
 ```
 
-This grammar is deliberately incomplete and will be expanded alongside parser implementation.
+### Modules & Imports
+```python
+import database                 # Native stdlib module
+import http as web              # Aliased native module
+import "./helpers.src"          # File import (inlined into scope)
+import "./math.src" as math     # Isolated cached singleton Module
+import my_pkg                   # Installed package from likha.toml / likha.lock
+import my_pkg as mp             # Aliased installed package
+```
 
-## 6. Lexical rules
+---
 
-- Identifiers begin with an ASCII letter or underscore and may contain digits afterward.
-- Keywords: `let`, `fn`, `if`, `else`, `while`, `true`, `false`, `null`, `print`.
-- Both single-quoted and double-quoted strings are accepted.
-- Initial string escapes: `\\n`, `\\t`, `\\r`, `\\\\`, `\\"`, `\\'`.
-- Four spaces are recommended for indentation. Tabs in indentation are rejected.
-- Blank lines and comment-only lines do not alter indentation.
-- Newlines inside parentheses are ignored by the lexer.
-- Indentation is represented internally by `INDENT` and `DEDENT` tokens.
+## 5. Semantic Analysis (`likha check`)
 
-## 7. Deliberate non-goals for v0.1
+Before execution or compilation, `likha check` statically verifies:
+- Lexical variable resolution (undefined reads/assignments with *"Did you mean?"* hints)
+- Control-flow placement (`return` inside functions; `break`/`continue` inside loops, reset at function boundaries)
+- Class receiver (`self`) and `super` validity
+- Static arity checks for direct calls to known functions and built-ins
 
-No classes, imports, modules, file I/O, networking, concurrency, native compilation, or foreign-function interface yet.
+---
 
-## 8. Roadmap
+## 6. Execution Parity & Compatibility Guarantees
 
-1. [x] Lexer and token tests (`src/token.rs`, `src/lexer.rs`).
-2. [x] Parser and AST (`src/ast.rs`, `src/parser.rs`).
-3. [x] Runtime values and environments (`src/value.rs`, `src/environment.rs`).
-4. [x] Expression and statement evaluation (`src/interpreter.rs`).
-5. [x] Conditions, loops, functions, and lexical scope (`src/interpreter.rs`).
-6. [x] REPL, CLI, diagnostics, and documentation (`src/repl.rs`, `src/diagnostic.rs`, `src/main.rs`).
-7. [x] Compatibility and robustness testing (`tests/robustness_integration.rs`).
-8. [x] v0.2.0 expansion: `return`, `elif`, `and`/`or`, `%`, `for..in`, `break`/`continue`, mutable lists & indexing, and built-ins (`len`, `str`, `num`, `type_of`, `range`, `push`, `pop`, `input`).
-9. [x] v0.3.0 expansion: Likha identity, insertion-ordered dictionaries (`{}`), inline lambdas (`fn(x): expr`), `in` membership operator, compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`), `try`/`catch` error handling, standard built-ins (`keys`, `values`, `remove`, `split`, `join`, `abs`, `min`, `max`), and semantic analysis (`src/sema.rs`, `likha check`).
-10. [x] v0.4.0–v0.6.0: Bytecode ISA, `.lbc` compiler + `--release` constant folding, Stack VM, shared runtime, CLI (`check`, `build`, `disasm`, `run --vm`, `clean`), and cross-platform CI.
-11. [x] v0.7.0–v0.8.0: Standalone native executables (`--emit exe`), target-aware LLVM IR (`--emit ll`/`llvm-exe`), multi-file `import` modules, file I/O & system/string built-ins, and GitHub Release workflow.
-12. [x] v0.9.0–v1.0.0: Native OOP (`class`, `self`, `.`, bound methods, inheritance, `super`, `is_instance`), immutable tuples (`()`, `(x,)`, `(a, b)`), destructuring (`let (a, b) = ...`, `for (k, v) in ...`), and 31 standard built-ins.
+- The Tree-Walk Interpreter, Bytecode VM (`.lbc`), and Standalone Native Executable (`--emit exe`) implement identical language semantics and standard-library behavior.
+- See [COMPATIBILITY.md](COMPATIBILITY.md) for the full backend matrix, memory model, and LLVM IR coverage.
+- See [docs/STDLIB.md](docs/STDLIB.md) for all 43 global built-ins and 8 native standard-library modules.
+- See [docs/CLI.md](docs/CLI.md) for the complete CLI and package manager specification.

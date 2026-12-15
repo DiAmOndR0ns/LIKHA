@@ -595,9 +595,13 @@ impl Default for SemanticAnalyzer {
 
 fn builtin_arity(builtin: Builtin) -> Arity {
     match builtin {
-        Builtin::Args | Builtin::Cwd | Builtin::TimeMs | Builtin::HttpCreateServer => {
-            Arity::Exact(0)
-        }
+        Builtin::Args
+        | Builtin::Cwd
+        | Builtin::TimeMs
+        | Builtin::HttpCreateServer
+        | Builtin::DtNow
+        | Builtin::DtNowMs
+        | Builtin::DtNowIso => Arity::Exact(0),
         Builtin::Len
         | Builtin::Str
         | Builtin::Num
@@ -633,13 +637,32 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::DbIsOpen
         | Builtin::DbLastInsertId
         | Builtin::DbCheckpoint
+        | Builtin::DbTables
         | Builtin::HttpServerRoutes
         | Builtin::HttpServerEnableSecurityHeaders
         | Builtin::HttpServerStop
         | Builtin::CryptoSha256
         | Builtin::CryptoHashPassword
         | Builtin::LogSetLevel
-        | Builtin::LogSetFormat => Arity::Exact(1),
+        | Builtin::LogSetFormat
+        | Builtin::DtFormatIso
+        | Builtin::DtParseIso
+        | Builtin::DtParts
+        | Builtin::PathNormalize
+        | Builtin::PathBasename
+        | Builtin::PathDirname
+        | Builtin::PathExtension
+        | Builtin::PathStem
+        | Builtin::PathIsAbs
+        | Builtin::PathResolve
+        | Builtin::PathExists
+        | Builtin::PathIsFile
+        | Builtin::PathIsDir
+        | Builtin::ColUnique
+        | Builtin::ColReverse
+        | Builtin::ColFlatten
+        | Builtin::ColCounter
+        | Builtin::TestFail => Arity::Exact(1),
         Builtin::Push
         | Builtin::Remove
         | Builtin::Split
@@ -657,7 +680,15 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::CryptoHmacSha256
         | Builtin::CryptoVerifyPassword
         | Builtin::CryptoJwtVerify
-        | Builtin::CryptoConstantTimeEq => Arity::Exact(2),
+        | Builtin::CryptoConstantTimeEq
+        | Builtin::DtAddSeconds
+        | Builtin::DtDiffSeconds
+        | Builtin::ColChunk
+        | Builtin::ColZip
+        | Builtin::ColMerge
+        | Builtin::ColSetUnion
+        | Builtin::ColSetIntersect
+        | Builtin::ColSetDiff => Arity::Exact(2),
         Builtin::Replace
         | Builtin::HttpServerGet
         | Builtin::HttpServerPost
@@ -667,25 +698,35 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         Builtin::HttpServerRoute => Arity::Exact(4),
         Builtin::HttpServerEnableCors
         | Builtin::HttpClientGet
+        | Builtin::HttpClientDelete
         | Builtin::LogDebug
         | Builtin::LogInfo
         | Builtin::LogWarn
-        | Builtin::LogError => Arity::Range(1, 2),
+        | Builtin::LogError
+        | Builtin::ColSort
+        | Builtin::TestAssert => Arity::Range(1, 2),
         Builtin::Slice
         | Builtin::HttpServe
         | Builtin::DbExecute
         | Builtin::DbQuery
         | Builtin::DbQueryOne
+        | Builtin::DbScalar
         | Builtin::HttpResponse
         | Builtin::HttpClientPost
+        | Builtin::HttpClientPut
+        | Builtin::HttpClientPatch
         | Builtin::HttpServerStart
-        | Builtin::CryptoJwtSign => Arity::Range(2, 3),
+        | Builtin::CryptoJwtSign
+        | Builtin::TestAssertEq
+        | Builtin::TestAssertNe
+        | Builtin::TestAssertContains => Arity::Range(2, 3),
         Builtin::HttpClientRequest => Arity::Range(2, 4),
+        Builtin::DtFromParts => Arity::Range(3, 6),
         Builtin::Range | Builtin::HttpJson | Builtin::HttpText | Builtin::HttpHtml => {
             Arity::Range(1, 3)
         }
         Builtin::Input | Builtin::CryptoRandomHex | Builtin::EnvLoad => Arity::Range(0, 1),
-        Builtin::Min | Builtin::Max => Arity::AtLeast(1),
+        Builtin::Min | Builtin::Max | Builtin::PathJoin => Arity::AtLeast(1),
     }
 }
 

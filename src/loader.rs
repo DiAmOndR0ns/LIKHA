@@ -126,7 +126,7 @@ fn resolve_stmts(
                     let Some(target_path) = pkg_entry else {
                         return Err(LoadError {
                             message: format!(
-                                "[line {}, column {}] Unknown native module '{}' (and no installed package '{}' found). Available native modules: database, http, crypto, logging — or install a package with 'likha add {}'.",
+                                "[line {}, column {}] Unknown native module '{}' (and no installed package '{}' found). Available native modules: database, http, crypto, logging, datetime, path, collections, testing — or install a package with 'likha add {}'.",
                                 stmt.line, stmt.column, path, path, path
                             ),
                         });
@@ -405,5 +405,15 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 }
 
 fn is_supported_native_module(name: &str) -> bool {
-    matches!(name, "database" | "http" | "crypto" | "logging")
+    matches!(
+        name,
+        "database"
+            | "http"
+            | "crypto"
+            | "logging"
+            | "datetime"
+            | "path"
+            | "collections"
+            | "testing"
+    )
 }

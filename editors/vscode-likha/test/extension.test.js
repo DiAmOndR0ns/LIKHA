@@ -74,7 +74,7 @@ async function main() {
   await runTest("package.json declares language, grammar, snippets, formatting, and DAP debugger", () => {
     const pkg = readJson("package.json");
     assert.strictEqual(pkg.name, "likha-lang");
-    assert.strictEqual(pkg.version, "1.5.0");
+    assert.strictEqual(pkg.version, "2.0.0");
     assert.strictEqual(pkg.main, "./extension.js");
     assert.ok(pkg.contributes.languages.some((l) => l.id === "likha" && l.extensions.includes(".src")));
     assert.ok(pkg.contributes.grammars.some((g) => g.scopeName === "source.likha"));

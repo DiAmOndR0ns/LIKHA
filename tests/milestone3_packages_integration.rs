@@ -47,7 +47,7 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
     let core_dir = root.join("core_math");
     fs::write(
         core_dir.join("likha.toml"),
-        "[package]\nname = \"core_math\"\nversion = \"1.0.0\"\nentry = \"src/lib.src\"\nlikha = \"^1.0.0\"\n",
+        "[package]\nname = \"core_math\"\nversion = \"1.0.0\"\nentry = \"src/lib.src\"\nlikha = \">=1.0.0\"\n",
     )
     .unwrap();
     fs::write(
@@ -67,7 +67,7 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
     fs::create_dir_all(stats_dir.join("src")).unwrap();
     fs::write(
         stats_dir.join("likha.toml"),
-        "[package]\nname = \"stats_lib\"\nversion = \"1.0.0\"\nentry = \"src/lib.src\"\nlikha = \"^1.0.0\"\n\n[dependencies]\ncore_math = \"^1.0.0\"\n",
+        "[package]\nname = \"stats_lib\"\nversion = \"1.0.0\"\nentry = \"src/lib.src\"\nlikha = \">=1.0.0\"\n\n[dependencies]\ncore_math = \"^1.0.0\"\n",
     )
     .unwrap();
     fs::write(
@@ -167,7 +167,7 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
     // 5. Publish core_math 1.1.0 -> `likha install --frozen` stays on 1.0.0, `likha update` upgrades to 1.1.0
     fs::write(
         core_dir.join("likha.toml"),
-        "[package]\nname = \"core_math\"\nversion = \"1.1.0\"\nentry = \"src/lib.src\"\nlikha = \"^1.0.0\"\n",
+        "[package]\nname = \"core_math\"\nversion = \"1.1.0\"\nentry = \"src/lib.src\"\nlikha = \">=1.0.0\"\n",
     )
     .unwrap();
     fs::write(

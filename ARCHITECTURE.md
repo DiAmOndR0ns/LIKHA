@@ -1,7 +1,7 @@
 # LIKHA — Compiler Architecture and Cross-Platform Development Blueprint
 
 **Project:** Likha Programming Language  
-**Current Version:** v1.7.0  
+**Current Version:** v2.0.0  
 **Implementation Language:** Rust  
 **Language Type:** Dynamically typed, general-purpose programming language  
 **Execution Model:** Tree-walk interpreter (`src/interpreter.rs`), Stack Bytecode VM (`src/vm.rs`), Standalone Native Executables (`src/native.rs`), & LLVM IR Backend (`src/llvm_ir.rs`)  
@@ -100,6 +100,8 @@ likha/
 | `likha run [file.src\|file.lbc]` | Execute `.src` (interpreter), `.lbc` (VM), or project entry from `likha.toml` | Implemented |
 | `likha run --vm <file.src>` | Compile and execute `.src` directly on the VM | Implemented |
 | `likha check <file.src>` | Run lex, parse, and semantic checks without executing | Implemented |
+| `likha test [--vm] [path]` | Discover and execute Likha test files (`*_test.src` / `test_*.src`) | Implemented |
+| `likha bench [file.src] [--runs N] [--json]` | Reproducibly profile Interpreter vs VM (debug/release) performance | Implemented |
 | `likha fmt [--check] [path]` | Format Likha `.src` files consistently (or verify formatting in CI) | Implemented |
 | `likha tokens <file.src>` | Print lexer token stream | Implemented |
 | `likha ast <file.src>` | Print parsed AST | Implemented |
@@ -139,3 +141,6 @@ likha/
 | v1.5.0 (Milestone 2) | Developer Experience & Tooling: source code formatter (`src/formatter.rs`, `likha fmt [--check]`, LSP `textDocument/formatting`), "Did you mean?" Levenshtein diagnostics (`diagnostic.rs`, `sema.rs`, `runtime.rs`), Debug Adapter Protocol foundation (`src/dap.rs`, `likha dap`, VS Code F5 debugging), richer VS Code snippets & syntax highlighting, automated Node.js extension tests, & zero-npm VSIX packager (`scripts/package-vsix.ps1`) | Done |
 | v1.6.0 (Milestone 3) | Package & Module Ecosystem: `likha.toml` `[dependencies]` + `likha` compatibility rules (`src/project.rs`), SemVer resolver, transitive dependency/conflict/cycle checks, local cache & registry, deterministic `likha.lock` with SHA-256 integrity verification (`src/package.rs`), `likha add`/`remove`/`install`/`update`/`publish`/`init --lib`, & transparent package `import` across Interpreter, VM, standalone `.exe`, and LSP | Done |
 | v1.7.0 (Milestone 4) | Runtime & Backend Hardening: bounded multi-threaded HTTP socket I/O (`src/http.rs`), `413`/`431`/`408`/`503` protections, security headers, CRLF header sanitization, graceful `app.stop()`, hardened JWT (`exp`/`nbf`/empty-secret) & `crypto.constant_time_eq` (`src/crypto.rs`), `env_load`/`env_require` secrets helpers, SQLite WAL + busy-timeout + checkpoint + atomic migrations (`src/database.rs`), structured `import logging` with automatic secret redaction (`src/logging.rs`), & `DEPLOYMENT.md` TLS/production guide | Done |
+| v1.8.0 (Milestone 5) | Standard Library Expansion: `import datetime` (UTC timestamps, ISO-8601 parse/format, calendar parts, arithmetic), `import path` (cross-platform path join/normalize/inspect), `import collections` (`unique`, `sort`, `reverse`, `flatten`, `chunk`, `zip`, `counter`, `merge`, set ops), `import testing` + `likha test [--vm]` CLI test runner, expanded `http.put`/`patch`/`delete` client, & `db.scalar()`/`db.tables()` helpers across Interpreter, VM, standalone `.exe`, and LSP | Done |
+| v1.9.0 (Milestone 6) | Performance & Compatibility: VM superinstructions (`AddLocalConst`, `SubLocal`, `LoadLocalSubConst`) across `bytecode.rs`/`compiler.rs`/`vm.rs`, expanded LLVM IR coverage (`for..in range`, `abs`/`min`/`max`, `len(str)`, string `==`/`!=`), reproducible `likha bench [--runs N] [--json]` profiler, & `COMPATIBILITY.md` backend/memory guide | Done |
+| v2.0.0 (Milestone 7) | Stable Ecosystem Release: authoritative `LANGUAGE_SPEC.md`, `docs/` (`GETTING_STARTED.md`, `CLI.md`, `STDLIB.md`, `BACKEND_TUTORIAL.md`), `CONTRIBUTING.md`, `CHANGELOG.md`, `RELEASE_PROCESS.md`, VS Code extension `v2.0.0`, & automated doc-example verification tests | Done |

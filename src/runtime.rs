@@ -7,13 +7,17 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::collections_mod;
 use crate::crypto;
 use crate::database::DatabaseHandle;
+use crate::datetime;
 use crate::diagnostic::suggest_similar;
 use crate::http::{self, HttpServerHandle};
 use crate::interpreter::RuntimeError;
 use crate::json;
 use crate::logging;
+use crate::path_mod;
+use crate::testing_mod;
 use crate::value::{Builtin, ClassValue, Value};
 
 const MAX_RANGE_LEN: usize = 1_000_000;
@@ -422,6 +426,16 @@ pub fn get_property(
                 Builtin::DbCheckpoint,
                 "db.checkpoint",
             )),
+            "scalar" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbScalar,
+                "db.scalar",
+            )),
+            "tables" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbTables,
+                "db.tables",
+            )),
             _ => {
                 let hint = suggest_similar(
                     name,
@@ -430,6 +444,8 @@ pub fn get_property(
                         "execute",
                         "query",
                         "query_one",
+                        "scalar",
+                        "tables",
                         "migrate",
                         "begin",
                         "commit",
@@ -1488,6 +1504,15 @@ pub fn call_builtin<W: Write>(
                     );
                     exports.insert("get".to_string(), Value::Builtin(Builtin::HttpClientGet));
                     exports.insert("post".to_string(), Value::Builtin(Builtin::HttpClientPost));
+                    exports.insert("put".to_string(), Value::Builtin(Builtin::HttpClientPut));
+                    exports.insert(
+                        "patch".to_string(),
+                        Value::Builtin(Builtin::HttpClientPatch),
+                    );
+                    exports.insert(
+                        "delete".to_string(),
+                        Value::Builtin(Builtin::HttpClientDelete),
+                    );
                     exports.insert(
                         "request".to_string(),
                         Value::Builtin(Builtin::HttpClientRequest),
@@ -1542,6 +1567,94 @@ pub fn call_builtin<W: Write>(
                     exports.insert("warn".to_string(), Value::Builtin(Builtin::LogWarn));
                     exports.insert("error".to_string(), Value::Builtin(Builtin::LogError));
                     Ok(Value::new_module("logging".to_string(), exports))
+                }
+                "datetime" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("now".to_string(), Value::Builtin(Builtin::DtNow));
+                    exports.insert("now_ms".to_string(), Value::Builtin(Builtin::DtNowMs));
+                    exports.insert("now_iso".to_string(), Value::Builtin(Builtin::DtNowIso));
+                    exports.insert(
+                        "format_iso".to_string(),
+                        Value::Builtin(Builtin::DtFormatIso),
+                    );
+                    exports.insert("parse_iso".to_string(), Value::Builtin(Builtin::DtParseIso));
+                    exports.insert("parts".to_string(), Value::Builtin(Builtin::DtParts));
+                    exports.insert(
+                        "from_parts".to_string(),
+                        Value::Builtin(Builtin::DtFromParts),
+                    );
+                    exports.insert(
+                        "add_seconds".to_string(),
+                        Value::Builtin(Builtin::DtAddSeconds),
+                    );
+                    exports.insert(
+                        "diff_seconds".to_string(),
+                        Value::Builtin(Builtin::DtDiffSeconds),
+                    );
+                    Ok(Value::new_module("datetime".to_string(), exports))
+                }
+                "path" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("join".to_string(), Value::Builtin(Builtin::PathJoin));
+                    exports.insert(
+                        "normalize".to_string(),
+                        Value::Builtin(Builtin::PathNormalize),
+                    );
+                    exports.insert(
+                        "basename".to_string(),
+                        Value::Builtin(Builtin::PathBasename),
+                    );
+                    exports.insert("dirname".to_string(), Value::Builtin(Builtin::PathDirname));
+                    exports.insert(
+                        "extension".to_string(),
+                        Value::Builtin(Builtin::PathExtension),
+                    );
+                    exports.insert("stem".to_string(), Value::Builtin(Builtin::PathStem));
+                    exports.insert("is_abs".to_string(), Value::Builtin(Builtin::PathIsAbs));
+                    exports.insert("resolve".to_string(), Value::Builtin(Builtin::PathResolve));
+                    exports.insert("exists".to_string(), Value::Builtin(Builtin::PathExists));
+                    exports.insert("is_file".to_string(), Value::Builtin(Builtin::PathIsFile));
+                    exports.insert("is_dir".to_string(), Value::Builtin(Builtin::PathIsDir));
+                    Ok(Value::new_module("path".to_string(), exports))
+                }
+                "collections" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("unique".to_string(), Value::Builtin(Builtin::ColUnique));
+                    exports.insert("sort".to_string(), Value::Builtin(Builtin::ColSort));
+                    exports.insert("reverse".to_string(), Value::Builtin(Builtin::ColReverse));
+                    exports.insert("flatten".to_string(), Value::Builtin(Builtin::ColFlatten));
+                    exports.insert("chunk".to_string(), Value::Builtin(Builtin::ColChunk));
+                    exports.insert("zip".to_string(), Value::Builtin(Builtin::ColZip));
+                    exports.insert("counter".to_string(), Value::Builtin(Builtin::ColCounter));
+                    exports.insert("merge".to_string(), Value::Builtin(Builtin::ColMerge));
+                    exports.insert(
+                        "set_union".to_string(),
+                        Value::Builtin(Builtin::ColSetUnion),
+                    );
+                    exports.insert(
+                        "set_intersect".to_string(),
+                        Value::Builtin(Builtin::ColSetIntersect),
+                    );
+                    exports.insert("set_diff".to_string(), Value::Builtin(Builtin::ColSetDiff));
+                    Ok(Value::new_module("collections".to_string(), exports))
+                }
+                "testing" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("assert".to_string(), Value::Builtin(Builtin::TestAssert));
+                    exports.insert(
+                        "assert_eq".to_string(),
+                        Value::Builtin(Builtin::TestAssertEq),
+                    );
+                    exports.insert(
+                        "assert_ne".to_string(),
+                        Value::Builtin(Builtin::TestAssertNe),
+                    );
+                    exports.insert(
+                        "assert_contains".to_string(),
+                        Value::Builtin(Builtin::TestAssertContains),
+                    );
+                    exports.insert("fail".to_string(), Value::Builtin(Builtin::TestFail));
+                    Ok(Value::new_module("testing".to_string(), exports))
                 }
                 other => Err(err(format!("Unknown native module '{}'.", other))),
             }
@@ -2153,6 +2266,478 @@ pub fn call_builtin<W: Write>(
         Builtin::LogInfo => dispatch_log_builtin(logging::LEVEL_INFO, "info", &args, output, line, column),
         Builtin::LogWarn => dispatch_log_builtin(logging::LEVEL_WARN, "warn", &args, output, line, column),
         Builtin::LogError => dispatch_log_builtin(logging::LEVEL_ERROR, "error", &args, output, line, column),
+        Builtin::HttpClientPut => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "http.put() expects 2 or 3 arguments (url, body[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let url = expect_str_arg(&args[0], "http.put", "url", line, column)?;
+            let hdrs = if args.len() == 3 {
+                extract_string_headers(&args[2], "http.put", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request("PUT", url, Some(&args[1]), &hdrs, line, column)
+        }
+        Builtin::HttpClientPatch => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "http.patch() expects 2 or 3 arguments (url, body[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let url = expect_str_arg(&args[0], "http.patch", "url", line, column)?;
+            let hdrs = if args.len() == 3 {
+                extract_string_headers(&args[2], "http.patch", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request("PATCH", url, Some(&args[1]), &hdrs, line, column)
+        }
+        Builtin::HttpClientDelete => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(err(format!(
+                    "http.delete() expects 1 or 2 arguments (url[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let url = expect_str_arg(&args[0], "http.delete", "url", line, column)?;
+            let hdrs = if args.len() == 2 {
+                extract_string_headers(&args[1], "http.delete", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request("DELETE", url, None, &hdrs, line, column)
+        }
+        Builtin::DbScalar => {
+            let (db, sql, params) = extract_db_sql_args(&args, "scalar", line, column)?;
+            db.scalar(&sql, &params, line, column)
+        }
+        Builtin::DbTables => {
+            let db = extract_db_receiver_only(&args, "tables", line, column)?;
+            db.tables(line, column)
+        }
+        Builtin::DtNow => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "datetime.now() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            Ok(Value::Number(datetime::now_secs()))
+        }
+        Builtin::DtNowMs => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "datetime.now_ms() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            Ok(Value::Number(datetime::now_ms()))
+        }
+        Builtin::DtNowIso => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "datetime.now_iso() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            Ok(Value::String(datetime::now_iso()))
+        }
+        Builtin::DtFormatIso => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "datetime.format_iso() expects 1 argument (unix_secs), got {}.",
+                    args.len()
+                )));
+            }
+            let secs = expect_int(&args[0], "datetime.format_iso", line, column)?;
+            Ok(Value::String(datetime::format_iso_from_secs(secs)))
+        }
+        Builtin::DtParseIso => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "datetime.parse_iso() expects 1 argument (iso_string), got {}.",
+                    args.len()
+                )));
+            }
+            let s = expect_str_arg(&args[0], "datetime.parse_iso", "iso_string", line, column)?;
+            let ts = datetime::parse_iso(s, line, column)?;
+            Ok(Value::Number(ts as f64))
+        }
+        Builtin::DtParts => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "datetime.parts() expects 1 argument (unix_secs), got {}.",
+                    args.len()
+                )));
+            }
+            let secs = expect_int(&args[0], "datetime.parts", line, column)?;
+            Ok(datetime::parts_value(secs))
+        }
+        Builtin::DtFromParts => {
+            if args.len() < 3 || args.len() > 6 {
+                return Err(err(format!(
+                    "datetime.from_parts() expects 3 to 6 arguments (year, month, day[, hour, minute, second]), got {}.",
+                    args.len()
+                )));
+            }
+            let y = expect_int(&args[0], "datetime.from_parts", line, column)?;
+            let m = expect_int(&args[1], "datetime.from_parts", line, column)?;
+            let d = expect_int(&args[2], "datetime.from_parts", line, column)?;
+            let hh = if args.len() >= 4 {
+                expect_int(&args[3], "datetime.from_parts", line, column)?
+            } else {
+                0
+            };
+            let mm = if args.len() >= 5 {
+                expect_int(&args[4], "datetime.from_parts", line, column)?
+            } else {
+                0
+            };
+            let ss = if args.len() >= 6 {
+                expect_int(&args[5], "datetime.from_parts", line, column)?
+            } else {
+                0
+            };
+            let ts = datetime::from_parts(y, m, d, hh, mm, ss, line, column)?;
+            Ok(Value::Number(ts as f64))
+        }
+        Builtin::DtAddSeconds => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "datetime.add_seconds() expects 2 arguments (unix_secs, delta_secs), got {}.",
+                    args.len()
+                )));
+            }
+            let ts = expect_int(&args[0], "datetime.add_seconds", line, column)?;
+            let delta = expect_int(&args[1], "datetime.add_seconds", line, column)?;
+            Ok(Value::Number((ts.saturating_add(delta)) as f64))
+        }
+        Builtin::DtDiffSeconds => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "datetime.diff_seconds() expects 2 arguments (ts_a, ts_b), got {}.",
+                    args.len()
+                )));
+            }
+            let a = expect_int(&args[0], "datetime.diff_seconds", line, column)?;
+            let b = expect_int(&args[1], "datetime.diff_seconds", line, column)?;
+            Ok(Value::Number((a.saturating_sub(b)) as f64))
+        }
+        Builtin::PathJoin => {
+            if args.is_empty() {
+                return Err(err("path.join() expects at least 1 argument.".to_string()));
+            }
+            let mut segs = Vec::new();
+            if args.len() == 1 {
+                match &args[0] {
+                    Value::List(list) => {
+                        for item in list.borrow().iter() {
+                            segs.push(
+                                expect_str_arg(item, "path.join", "segment", line, column)?
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    Value::Tuple(tuple) => {
+                        for item in tuple.iter() {
+                            segs.push(
+                                expect_str_arg(item, "path.join", "segment", line, column)?
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    Value::String(s) => segs.push(s.clone()),
+                    other => {
+                        return Err(err(format!(
+                            "path.join() expects Strings or a List of Strings, found {}.",
+                            other.type_name()
+                        )))
+                    }
+                }
+            } else {
+                for arg in &args {
+                    segs.push(expect_str_arg(arg, "path.join", "segment", line, column)?.to_string());
+                }
+            }
+            Ok(Value::String(path_mod::join_segments(&segs)))
+        }
+        Builtin::PathNormalize => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.normalize() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.normalize", "path", line, column)?;
+            Ok(Value::String(path_mod::normalize(p)))
+        }
+        Builtin::PathBasename => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.basename() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.basename", "path", line, column)?;
+            Ok(Value::String(path_mod::basename(p)))
+        }
+        Builtin::PathDirname => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.dirname() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.dirname", "path", line, column)?;
+            Ok(Value::String(path_mod::dirname(p)))
+        }
+        Builtin::PathExtension => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.extension() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.extension", "path", line, column)?;
+            Ok(Value::String(path_mod::extension(p)))
+        }
+        Builtin::PathStem => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.stem() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.stem", "path", line, column)?;
+            Ok(Value::String(path_mod::stem(p)))
+        }
+        Builtin::PathIsAbs => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.is_abs() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.is_abs", "path", line, column)?;
+            Ok(Value::Bool(path_mod::is_abs(p)))
+        }
+        Builtin::PathResolve => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.resolve() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.resolve", "path", line, column)?;
+            Ok(Value::String(path_mod::resolve(p)))
+        }
+        Builtin::PathExists => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.exists() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.exists", "path", line, column)?;
+            Ok(Value::Bool(path_mod::exists(p)))
+        }
+        Builtin::PathIsFile => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.is_file() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.is_file", "path", line, column)?;
+            Ok(Value::Bool(path_mod::is_file(p)))
+        }
+        Builtin::PathIsDir => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "path.is_dir() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let p = expect_str_arg(&args[0], "path.is_dir", "path", line, column)?;
+            Ok(Value::Bool(path_mod::is_dir(p)))
+        }
+        Builtin::ColUnique => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "collections.unique() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::unique(&args[0], line, column)
+        }
+        Builtin::ColSort => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(err(format!(
+                    "collections.sort() expects 1 or 2 arguments (list[, reverse]), got {}.",
+                    args.len()
+                )));
+            }
+            let rev = args.get(1).map(|v| v.is_truthy()).unwrap_or(false);
+            collections_mod::sort(&args[0], rev, line, column)
+        }
+        Builtin::ColReverse => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "collections.reverse() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::reverse(&args[0], line, column)
+        }
+        Builtin::ColFlatten => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "collections.flatten() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::flatten(&args[0], line, column)
+        }
+        Builtin::ColChunk => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.chunk() expects 2 arguments (list, size), got {}.",
+                    args.len()
+                )));
+            }
+            let size = expect_int(&args[1], "collections.chunk", line, column)?;
+            collections_mod::chunk(&args[0], size, line, column)
+        }
+        Builtin::ColZip => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.zip() expects 2 arguments (list_a, list_b), got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::zip(&args[0], &args[1], line, column)
+        }
+        Builtin::ColCounter => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "collections.counter() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::counter(&args[0], line, column)
+        }
+        Builtin::ColMerge => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.merge() expects 2 arguments (dict_a, dict_b), got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::merge(&args[0], &args[1], line, column)
+        }
+        Builtin::ColSetUnion => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.set_union() expects 2 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::set_union(&args[0], &args[1], line, column)
+        }
+        Builtin::ColSetIntersect => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.set_intersect() expects 2 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::set_intersect(&args[0], &args[1], line, column)
+        }
+        Builtin::ColSetDiff => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "collections.set_diff() expects 2 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            collections_mod::set_diff(&args[0], &args[1], line, column)
+        }
+        Builtin::TestAssert => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(err(format!(
+                    "testing.assert() expects 1 or 2 arguments (cond[, message]), got {}.",
+                    args.len()
+                )));
+            }
+            let msg = if args.len() == 2 {
+                Some(expect_str_arg(&args[1], "testing.assert", "message", line, column)?)
+            } else {
+                None
+            };
+            testing_mod::assert_true(&args[0], msg, line, column)
+        }
+        Builtin::TestAssertEq => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "testing.assert_eq() expects 2 or 3 arguments (actual, expected[, message]), got {}.",
+                    args.len()
+                )));
+            }
+            let msg = if args.len() == 3 {
+                Some(expect_str_arg(&args[2], "testing.assert_eq", "message", line, column)?)
+            } else {
+                None
+            };
+            testing_mod::assert_eq(&args[0], &args[1], msg, line, column)
+        }
+        Builtin::TestAssertNe => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "testing.assert_ne() expects 2 or 3 arguments (actual, unexpected[, message]), got {}.",
+                    args.len()
+                )));
+            }
+            let msg = if args.len() == 3 {
+                Some(expect_str_arg(&args[2], "testing.assert_ne", "message", line, column)?)
+            } else {
+                None
+            };
+            testing_mod::assert_ne(&args[0], &args[1], msg, line, column)
+        }
+        Builtin::TestAssertContains => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "testing.assert_contains() expects 2 or 3 arguments (haystack, needle[, message]), got {}.",
+                    args.len()
+                )));
+            }
+            let msg = if args.len() == 3 {
+                Some(expect_str_arg(
+                    &args[2],
+                    "testing.assert_contains",
+                    "message",
+                    line,
+                    column,
+                )?)
+            } else {
+                None
+            };
+            testing_mod::assert_contains(&args[0], &args[1], msg, line, column)
+        }
+        Builtin::TestFail => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "testing.fail() expects 1 argument (message), got {}.",
+                    args.len()
+                )));
+            }
+            let msg = expect_str_arg(&args[0], "testing.fail", "message", line, column)?;
+            testing_mod::fail(msg, line, column)
+        }
     }
 }
 

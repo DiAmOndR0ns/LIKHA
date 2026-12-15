@@ -318,13 +318,45 @@ impl Compiler {
                 Ok(())
             }
             StmtKind::CompoundAssign { name, op, value } => {
-                if *op == BinaryOp::Add {
+                if matches!(op, BinaryOp::Add | BinaryOp::Sub) {
                     let frame_idx = self.frames.len() - 1;
                     if let Some(slot) = self.resolve_local(frame_idx, name) {
                         if !self.frames[frame_idx].locals[slot as usize].is_captured {
-                            self.compile_expr(value)?;
-                            self.emit(Instruction::AddLocal(slot), span);
-                            return Ok(());
+                            if *op == BinaryOp::Add {
+                                let folded_lit = if self.options.optimize {
+                                    fold_constant_expr(value)
+                                } else if let ExprKind::Literal(lit) = &value.kind {
+                                    Some(lit.clone())
+                                } else {
+                                    None
+                                };
+                                match folded_lit {
+                                    Some(Literal::Number(n)) => {
+                                        let const_idx = self.add_constant(Constant::Number(n));
+                                        self.emit(
+                                            Instruction::AddLocalConst { slot, const_idx },
+                                            span,
+                                        );
+                                        return Ok(());
+                                    }
+                                    Some(Literal::String(s)) => {
+                                        let const_idx = self.add_constant(Constant::String(s));
+                                        self.emit(
+                                            Instruction::AddLocalConst { slot, const_idx },
+                                            span,
+                                        );
+                                        return Ok(());
+                                    }
+                                    _ => {}
+                                }
+                                self.compile_expr(value)?;
+                                self.emit(Instruction::AddLocal(slot), span);
+                                return Ok(());
+                            } else {
+                                self.compile_expr(value)?;
+                                self.emit(Instruction::SubLocal(slot), span);
+                                return Ok(());
+                            }
                         }
                     }
                 }
@@ -877,6 +909,31 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Binary { left, op, right } => {
+                if *op == BinaryOp::Sub {
+                    if let ExprKind::Identifier(name) = &left.kind {
+                        let rhs_num = if self.options.optimize {
+                            match fold_constant_expr(right) {
+                                Some(Literal::Number(n)) => Some(n),
+                                _ => None,
+                            }
+                        } else if let ExprKind::Literal(Literal::Number(n)) = &right.kind {
+                            Some(*n)
+                        } else {
+                            None
+                        };
+                        if let Some(n) = rhs_num {
+                            let frame_idx = self.frames.len() - 1;
+                            if let Some(slot) = self.resolve_local(frame_idx, name) {
+                                let const_idx = self.add_constant(Constant::Number(n));
+                                self.emit(
+                                    Instruction::LoadLocalSubConst { slot, const_idx },
+                                    span,
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
                 self.compile_expr(left)?;
                 self.compile_expr(right)?;
                 self.emit_binary_op(*op, span);

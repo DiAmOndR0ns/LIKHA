@@ -337,6 +337,102 @@ impl<W: Write> Vm<W> {
                         }
                     }
                 }
+                Instruction::AddLocalConst { slot, const_idx } => {
+                    let target_idx = frame.base + slot as usize;
+                    match (
+                        &mut self.stack[target_idx],
+                        &frame.closure.chunk.constants[const_idx as usize],
+                    ) {
+                        (Value::Number(a), Constant::Number(b)) => {
+                            *a += *b;
+                        }
+                        (Value::String(a), Constant::String(b)) => {
+                            a.push_str(b);
+                        }
+                        (slot_ref, constant) => {
+                            let lhs_val = std::mem::replace(slot_ref, Value::Null);
+                            let rhs_val = match constant {
+                                Constant::Number(n) => Value::Number(*n),
+                                Constant::String(s) => Value::String(s.clone()),
+                                Constant::Bool(b) => Value::Bool(*b),
+                                Constant::Null => Value::Null,
+                                Constant::Function(c) => Value::new_closure(ClosureValue {
+                                    chunk: Rc::clone(c),
+                                    upvalues: Vec::new(),
+                                }),
+                            };
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            let res = runtime::eval_binary(
+                                BinaryOp::Add,
+                                lhs_val,
+                                rhs_val,
+                                line,
+                                column,
+                            )?;
+                            self.stack[target_idx] = res;
+                        }
+                    }
+                }
+                Instruction::SubLocal(slot) => {
+                    let rhs = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    let target_idx = frame.base + slot as usize;
+                    match (&mut self.stack[target_idx], rhs) {
+                        (Value::Number(a), Value::Number(b)) => {
+                            *a -= b;
+                        }
+                        (slot_ref, rhs_val) => {
+                            let lhs_val = std::mem::replace(slot_ref, Value::Null);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            let res = runtime::eval_binary(
+                                BinaryOp::Sub,
+                                lhs_val,
+                                rhs_val,
+                                line,
+                                column,
+                            )?;
+                            self.stack[target_idx] = res;
+                        }
+                    }
+                }
+                Instruction::LoadLocalSubConst { slot, const_idx } => {
+                    let local_idx = frame.base + slot as usize;
+                    match (
+                        &self.stack[local_idx],
+                        &frame.closure.chunk.constants[const_idx as usize],
+                    ) {
+                        (Value::Number(a), Constant::Number(b)) => {
+                            self.stack.push(Value::Number(*a - *b));
+                        }
+                        (lhs_ref, constant) => {
+                            let lhs_val = lhs_ref.clone();
+                            let rhs_val = match constant {
+                                Constant::Number(n) => Value::Number(*n),
+                                Constant::String(s) => Value::String(s.clone()),
+                                Constant::Bool(b) => Value::Bool(*b),
+                                Constant::Null => Value::Null,
+                                Constant::Function(c) => Value::new_closure(ClosureValue {
+                                    chunk: Rc::clone(c),
+                                    upvalues: Vec::new(),
+                                }),
+                            };
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            let res = runtime::eval_binary(
+                                BinaryOp::Sub,
+                                lhs_val,
+                                rhs_val,
+                                line,
+                                column,
+                            )?;
+                            self.stack.push(res);
+                        }
+                    }
+                }
                 Instruction::Add => {
                     let len = self.stack.len();
                     if len >= 2 {

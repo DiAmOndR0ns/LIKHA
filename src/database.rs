@@ -221,6 +221,46 @@ impl DatabaseHandle {
         }
     }
 
+    /// Executes a query and returns the first column of the first row (or `Value::Null` if empty).
+    pub fn scalar(
+        &self,
+        sql: &str,
+        params: &[Value],
+        line: usize,
+        column: usize,
+    ) -> Result<Value, RuntimeError> {
+        let row = self.query_one(sql, params, line, column)?;
+        match row {
+            Value::Dict(entries) => Ok(entries
+                .borrow()
+                .first()
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Null)),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Returns a List of user-defined SQLite table names in alphabetical order.
+    pub fn tables(&self, line: usize, column: usize) -> Result<Value, RuntimeError> {
+        let rows = self.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
+            &[],
+            line,
+            column,
+        )?;
+        let mut names = Vec::new();
+        if let Value::List(list) = rows {
+            for row in list.borrow().iter() {
+                if let Value::Dict(d) = row {
+                    if let Some((_, val)) = d.borrow().iter().find(|(k, _)| k == "name") {
+                        names.push(val.clone());
+                    }
+                }
+            }
+        }
+        Ok(Value::new_list(names))
+    }
+
     pub fn begin(&self, line: usize, column: usize) -> Result<(), RuntimeError> {
         let guard = self.conn.borrow();
         let conn = require_open(&guard, line, column)?;

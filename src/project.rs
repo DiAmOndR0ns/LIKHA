@@ -374,17 +374,19 @@ pub fn init_library_project(
     fs::create_dir_all(target_dir.join("src"))
         .map_err(|e| format!("Could not create directory '{}': {}", target_dir.display(), e))?;
 
+    let major = env!("CARGO_PKG_VERSION").split('.').next().unwrap_or("2");
     let manifest = format!(
         "# Likha reusable library package\n\
 [package]\n\
 name = \"{name}\"\n\
 version = \"0.1.0\"\n\
 entry = \"src/lib.src\"\n\
-likha = \"^1.0.0\"\n\
+likha = \"^{major}.0.0\"\n\
 description = \"A reusable Likha library package.\"\n\
 \n\
 [dependencies]\n",
-        name = project_name
+        name = project_name,
+        major = major
     );
 
     let lib_src = format!(

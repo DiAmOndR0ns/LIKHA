@@ -205,7 +205,17 @@ impl DocumentAnalysis {
                 } => {
                     if *is_native {
                         let name = alias.clone().unwrap_or_else(|| path.clone());
-                        if matches!(path.as_str(), "database" | "http" | "crypto" | "logging") {
+                        if matches!(
+                            path.as_str(),
+                            "database"
+                                | "http"
+                                | "crypto"
+                                | "logging"
+                                | "datetime"
+                                | "path"
+                                | "collections"
+                                | "testing"
+                        ) {
                             var_types.insert(name.clone(), path.clone());
                             self.symbols.push(SymbolInfo {
                                 name: name.clone(),

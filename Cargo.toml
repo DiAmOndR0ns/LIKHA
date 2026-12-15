@@ -1,6 +1,6 @@
 [package]
 name = "likha"
-version = "1.7.0"
+version = "2.0.0"
 edition = "2021"
 default-run = "likha"
 description = "Likha — a Filipino-inspired, dynamically typed general-purpose programming language."

@@ -1051,6 +1051,333 @@ fn fmt_command(args: &[&str]) {
     }
 }
 
+fn is_likha_test_file(path: &Path) -> bool {
+    if path.extension().and_then(|e| e.to_str()) != Some("src") {
+        return false;
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    stem.ends_with("_test") || stem.starts_with("test_")
+}
+
+fn test_command(args: &[&str]) {
+    let mut use_vm = false;
+    let mut targets: Vec<&str> = Vec::new();
+
+    for &arg in args {
+        match arg {
+            "--vm" => use_vm = true,
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha test'.", other);
+                eprintln!("Usage: likha test [--vm] [file.src|dir ...]");
+                process::exit(1);
+            }
+            path => targets.push(path),
+        }
+    }
+
+    let mut test_files: Vec<PathBuf> = Vec::new();
+    if targets.is_empty() {
+        let search_root = if Path::new("tests").is_dir() {
+            Path::new("tests")
+        } else {
+            Path::new(".")
+        };
+        let mut all_src = Vec::new();
+        if let Err(err) = collect_src_files(search_root, &mut all_src) {
+            eprintln!("Could not scan '{}': {}", search_root.display(), err);
+            process::exit(1);
+        }
+        test_files = all_src
+            .into_iter()
+            .filter(|p| is_likha_test_file(p))
+            .collect();
+    } else {
+        for t in targets {
+            let p = Path::new(t);
+            if p.is_file() {
+                test_files.push(p.to_path_buf());
+            } else if p.is_dir() {
+                let mut all_src = Vec::new();
+                if let Err(err) = collect_src_files(p, &mut all_src) {
+                    eprintln!("Could not scan '{}': {}", t, err);
+                    process::exit(1);
+                }
+                test_files.extend(all_src.into_iter().filter(|f| is_likha_test_file(f)));
+            } else {
+                eprintln!("Test path '{}' does not exist.", t);
+                process::exit(1);
+            }
+        }
+    }
+
+    test_files.sort();
+    test_files.dedup();
+
+    if test_files.is_empty() {
+        println!("No Likha test files (*_test.src or test_*.src) found.");
+        return;
+    }
+
+    let engine_label = if use_vm { "VM" } else { "Interpreter" };
+    println!(
+        "Running {} Likha test file(s) ({})...",
+        test_files.len(),
+        engine_label
+    );
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let suite_start = Instant::now();
+
+    for file in &test_files {
+        let start = Instant::now();
+        let file_str = file.to_string_lossy().to_string();
+        let outcome: Result<(), String> = (|| {
+            let (source, program) =
+                loader::load_file_with_imports(file).map_err(|e| e.to_string())?;
+            if let Err(errors) = sema::SemanticAnalyzer::new().analyze(&program) {
+                let rendered: Vec<String> = errors
+                    .iter()
+                    .map(|e| diagnostic::format_semantic_error(&source, Some(&file_str), e))
+                    .collect();
+                return Err(rendered.join("\n"));
+            }
+            if use_vm {
+                let module = compiler::Compiler::new(compiler::CompileOptions { optimize: false })
+                    .compile(&program)
+                    .map_err(|e| diagnostic::format_compile_error(&source, Some(&file_str), &e))?;
+                let mut machine = vm::Vm::with_writer(Vec::new());
+                machine
+                    .run(&module)
+                    .map_err(|e| diagnostic::format_runtime_error(&source, Some(&file_str), &e))?;
+            } else {
+                let mut interp = interpreter::Interpreter::with_writer(Vec::new());
+                interp
+                    .execute(&program)
+                    .map_err(|e| diagnostic::format_runtime_error(&source, Some(&file_str), &e))?;
+            }
+            Ok(())
+        })();
+
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        match outcome {
+            Ok(()) => {
+                passed += 1;
+                println!("  ok   {} ({:.1} ms)", file.display(), ms);
+            }
+            Err(err) => {
+                failed += 1;
+                println!("  FAIL {} ({:.1} ms)", file.display(), ms);
+                eprintln!("{}", err);
+            }
+        }
+    }
+
+    println!(
+        "\nLikha test result: {} passed, {} failed ({:.1} ms).",
+        passed,
+        failed,
+        suite_start.elapsed().as_secs_f64() * 1000.0
+    );
+    if failed > 0 {
+        process::exit(1);
+    }
+}
+
+fn count_chunk_instructions(chunk: &bytecode::FunctionChunk) -> usize {
+    let mut total = chunk.instructions.len();
+    for c in &chunk.constants {
+        if let bytecode::Constant::Function(sub) = c {
+            total += count_chunk_instructions(sub);
+        }
+    }
+    total
+}
+
+fn median_ms(samples: &[f64]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+}
+
+fn bench_command(args: &[&str]) {
+    let mut file_arg: Option<&str> = None;
+    let mut runs: usize = 3;
+    let mut json_output = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--runs" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected positive integer after '--runs'.");
+                    process::exit(1);
+                }
+                runs = match args[i].parse::<usize>() {
+                    Ok(n) if n >= 1 => n,
+                    _ => {
+                        eprintln!("Invalid --runs value '{}': expected integer >= 1.", args[i]);
+                        process::exit(1);
+                    }
+                };
+            }
+            "--json" => json_output = true,
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha bench'.", other);
+                eprintln!("Usage: likha bench [file.src] [--runs N] [--json]");
+                process::exit(1);
+            }
+            path => file_arg = Some(path),
+        }
+        i += 1;
+    }
+
+    let target_path = match file_arg {
+        Some(p) => p.to_string(),
+        None => {
+            if Path::new("examples/benchmark.src").is_file() {
+                "examples/benchmark.src".to_string()
+            } else {
+                resolve_manifest_entry_or_exit("bench")
+            }
+        }
+    };
+
+    let t_front = Instant::now();
+    let (source, program) = load_program_or_exit(&target_path);
+    let frontend_ms = t_front.elapsed().as_secs_f64() * 1000.0;
+
+    let t_dbg_cmp = Instant::now();
+    let dbg_mod = match compiler::Compiler::new(compiler::CompileOptions { optimize: false })
+        .compile(&program)
+    {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                diagnostic::format_compile_error(&source, Some(&target_path), &err)
+            );
+            process::exit(1);
+        }
+    };
+    let compile_debug_ms = t_dbg_cmp.elapsed().as_secs_f64() * 1000.0;
+
+    let t_rel_cmp = Instant::now();
+    let rel_mod = match compiler::Compiler::new(compiler::CompileOptions { optimize: true })
+        .compile(&program)
+    {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                diagnostic::format_compile_error(&source, Some(&target_path), &err)
+            );
+            process::exit(1);
+        }
+    };
+    let compile_release_ms = t_rel_cmp.elapsed().as_secs_f64() * 1000.0;
+
+    let dbg_ops = count_chunk_instructions(&dbg_mod.main);
+    let rel_ops = count_chunk_instructions(&rel_mod.main);
+
+    let mut interp_samples = Vec::with_capacity(runs);
+    let mut vm_dbg_samples = Vec::with_capacity(runs);
+    let mut vm_rel_samples = Vec::with_capacity(runs);
+
+    for _ in 0..runs {
+        let t0 = Instant::now();
+        let mut interp = interpreter::Interpreter::with_writer(Vec::new());
+        if let Err(err) = interp.execute(&program) {
+            eprintln!(
+                "{}",
+                diagnostic::format_runtime_error(&source, Some(&target_path), &err)
+            );
+            process::exit(1);
+        }
+        interp_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+        let t1 = Instant::now();
+        let mut vm_dbg = vm::Vm::with_writer(Vec::new());
+        if let Err(err) = vm_dbg.run(&dbg_mod) {
+            eprintln!(
+                "{}",
+                diagnostic::format_runtime_error(&source, Some(&target_path), &err)
+            );
+            process::exit(1);
+        }
+        vm_dbg_samples.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+        let t2 = Instant::now();
+        let mut vm_rel = vm::Vm::with_writer(Vec::new());
+        if let Err(err) = vm_rel.run(&rel_mod) {
+            eprintln!(
+                "{}",
+                diagnostic::format_runtime_error(&source, Some(&target_path), &err)
+            );
+            process::exit(1);
+        }
+        vm_rel_samples.push(t2.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let interp_med = median_ms(&interp_samples);
+    let vm_dbg_med = median_ms(&vm_dbg_samples);
+    let vm_rel_med = median_ms(&vm_rel_samples);
+    let speedup = if vm_rel_med > 0.0001 {
+        interp_med / vm_rel_med
+    } else {
+        1.0
+    };
+
+    if json_output {
+        println!(
+            "{{\"version\":\"{}\",\"file\":\"{}\",\"runs\":{},\"frontend_ms\":{:.3},\"compile_debug_ms\":{:.3},\"compile_release_ms\":{:.3},\"debug_instructions\":{},\"release_instructions\":{},\"interpreter_median_ms\":{:.3},\"vm_debug_median_ms\":{:.3},\"vm_release_median_ms\":{:.3},\"vm_release_speedup\":{:.2}}}",
+            VERSION,
+            target_path.replace('\\', "/"),
+            runs,
+            frontend_ms,
+            compile_debug_ms,
+            compile_release_ms,
+            dbg_ops,
+            rel_ops,
+            interp_med,
+            vm_dbg_med,
+            vm_rel_med,
+            speedup
+        );
+    } else {
+        println!(
+            "Likha v{} Benchmark — '{}' ({} run(s), host: {})",
+            VERSION,
+            target_path,
+            runs,
+            Target::host()
+        );
+        println!("  Frontend (lex+parse):    {:>8.2} ms", frontend_ms);
+        println!(
+            "  Compile (debug/release): {:>8.2} ms / {:.2} ms  ({} -> {} instructions)",
+            compile_debug_ms, compile_release_ms, dbg_ops, rel_ops
+        );
+        println!("  Interpreter (median):    {:>8.2} ms", interp_med);
+        println!("  VM debug    (median):    {:>8.2} ms", vm_dbg_med);
+        println!(
+            "  VM release  (median):    {:>8.2} ms  ({:.2}x vs Interpreter)",
+            vm_rel_med, speedup
+        );
+    }
+}
+
 fn print_usage() {
     println!("Likha v{} — Write once. Build anywhere.", VERSION);
     println!("Usage:");
@@ -1066,6 +1393,8 @@ fn print_usage() {
     println!("  likha run --vm [--release] [file.src]           Compile and execute on the Likha VM (uses likha.toml if omitted)");
     println!("  likha <file.src|file.lbc>                       Execute a file (shorthand)");
     println!("  likha check [file.src]                          Validate syntax and semantics (uses likha.toml if omitted)");
+    println!("  likha test [--vm] [file.src|dir]                Discover and run Likha test files (*_test.src / test_*.src)");
+    println!("  likha bench [file.src] [--runs N] [--json]      Profile Interpreter vs VM (debug/release) performance");
     println!("  likha fmt [--check] [file.src|dir]              Format Likha source files consistently");
     println!("  likha build [file.src] [options]                Compile source or project (uses likha.toml if omitted)");
     println!("      --emit <lbc|exe|ll|llvm-exe>                Output format (default: lbc)");
@@ -1141,6 +1470,12 @@ fn main() {
         }
         ["check", path] => {
             check_file(path);
+        }
+        ["test", rest @ ..] => {
+            test_command(rest);
+        }
+        ["bench", rest @ ..] => {
+            bench_command(rest);
         }
         ["fmt", rest @ ..] => {
             fmt_command(rest);

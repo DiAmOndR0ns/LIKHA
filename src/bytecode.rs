@@ -87,6 +87,9 @@ pub enum Instruction {
     Negate,
     Not,
     AddLocal(u16),
+    AddLocalConst { slot: u16, const_idx: u16 },
+    SubLocal(u16),
+    LoadLocalSubConst { slot: u16, const_idx: u16 },
 
     // Comparison & membership
     Equal,
@@ -310,7 +313,9 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
 
     for (offset, inst) in chunk.instructions.iter().enumerate() {
         match *inst {
-            Instruction::LoadConst(idx) => {
+            Instruction::LoadConst(idx)
+            | Instruction::AddLocalConst { const_idx: idx, .. }
+            | Instruction::LoadLocalSubConst { const_idx: idx, .. } => {
                 if (idx as usize) >= const_len {
                     return Err(BytecodeError::ValidationError(format!(
                         "Chunk '{}' offset {}: constant index {} out of bounds (pool size {}).",
@@ -493,6 +498,20 @@ fn encode_instruction(inst: Instruction, out: &mut Vec<u8>) {
         Instruction::AddLocal(slot) => {
             out.push(0x27);
             out.extend_from_slice(&slot.to_le_bytes());
+        }
+        Instruction::AddLocalConst { slot, const_idx } => {
+            out.push(0x28);
+            out.extend_from_slice(&slot.to_le_bytes());
+            out.extend_from_slice(&const_idx.to_le_bytes());
+        }
+        Instruction::SubLocal(slot) => {
+            out.push(0x29);
+            out.extend_from_slice(&slot.to_le_bytes());
+        }
+        Instruction::LoadLocalSubConst { slot, const_idx } => {
+            out.push(0x2A);
+            out.extend_from_slice(&slot.to_le_bytes());
+            out.extend_from_slice(&const_idx.to_le_bytes());
         }
         Instruction::Equal => out.push(0x30),
         Instruction::NotEqual => out.push(0x31),
@@ -750,6 +769,15 @@ fn decode_instruction(reader: &mut ByteReader<'_>) -> Result<Instruction, Byteco
         0x25 => Instruction::Negate,
         0x26 => Instruction::Not,
         0x27 => Instruction::AddLocal(reader.read_u16()?),
+        0x28 => Instruction::AddLocalConst {
+            slot: reader.read_u16()?,
+            const_idx: reader.read_u16()?,
+        },
+        0x29 => Instruction::SubLocal(reader.read_u16()?),
+        0x2A => Instruction::LoadLocalSubConst {
+            slot: reader.read_u16()?,
+            const_idx: reader.read_u16()?,
+        },
         0x30 => Instruction::Equal,
         0x31 => Instruction::NotEqual,
         0x32 => Instruction::Less,
@@ -898,6 +926,13 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
         Instruction::Negate => "NEGATE".to_string(),
         Instruction::Not => "NOT".to_string(),
         Instruction::AddLocal(slot) => format!("ADD_LOCAL        {}", slot),
+        Instruction::AddLocalConst { slot, const_idx } => {
+            format!("ADD_LOCAL_CONST  {}, {}", slot, const_label(const_idx))
+        }
+        Instruction::SubLocal(slot) => format!("SUB_LOCAL        {}", slot),
+        Instruction::LoadLocalSubConst { slot, const_idx } => {
+            format!("LOCAL_SUB_CONST  {}, {}", slot, const_label(const_idx))
+        }
         Instruction::Equal => "EQUAL".to_string(),
         Instruction::NotEqual => "NOT_EQUAL".to_string(),
         Instruction::Less => "LESS".to_string(),

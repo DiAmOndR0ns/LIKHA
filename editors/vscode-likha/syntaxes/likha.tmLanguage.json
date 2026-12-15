@@ -140,7 +140,7 @@
       "patterns": [
         {
           "name": "support.module.likha",
-          "match": "\\b(database|http|crypto|logging)\\b"
+          "match": "\\b(database|http|crypto|logging|datetime|path|collections|testing)\\b"
         },
         {
           "name": "support.function.builtin.likha",
