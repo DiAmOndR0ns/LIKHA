@@ -1,7 +1,7 @@
 # LIKHA — Compiler Architecture and Cross-Platform Development Blueprint
 
 **Project:** Likha Programming Language  
-**Current Version:** v1.3.0  
+**Current Version:** v1.4.0  
 **Implementation Language:** Rust  
 **Language Type:** Dynamically typed, general-purpose programming language  
 **Execution Model:** Tree-walk interpreter (`src/interpreter.rs`), Stack Bytecode VM (`src/vm.rs`), Standalone Native Executables (`src/native.rs`), & LLVM IR Backend (`src/llvm_ir.rs`)  
@@ -101,6 +101,7 @@ likha/
 | `likha --version` / `--help` | Display version and usage | Implemented |
 | `likha build <file.src>` | Compile to `.lbc`, standalone native exe (`--emit exe`), or LLVM IR (`--emit ll`/`llvm-exe`) | Implemented |
 | `likha disasm <file.lbc>` | Disassemble `.lbc` (or `.src`) bytecode instructions | Implemented |
+| `likha lsp` / `likha-lsp` | Start the Likha Language Server Protocol (LSP) server over stdio | Implemented |
 | `likha target list` | List available and cross-platform compilation targets | Implemented |
 | `likha clean` | Remove generated `.lbc` and `.ll` build artifacts | Implemented |
 
@@ -127,3 +128,4 @@ likha/
 | v1.2.0 (Phase 4 & 5) | Backend Project Tooling & Complete App: `likha init [project-name]` scaffolder (`src/project.rs`), `likha.toml` manifest-aware `check` / `run` / `build`, & complete pure-Likha Student Management backend with web UI | Done |
 | v1.3.0 (Phase 6A) | Production Backend Core: HTTP middleware (`app.use`, `app.after`), pure-Rust `import crypto` (SHA-256, HMAC-SHA256, PBKDF2 password hashing, HS256 JWT), transactional SQLite migrations (`db.migrate`), & built-in HTTP/1.1 client (`http.get`/`post`/`request`) | Done |
 | v1.3.0 (Phase 6B) | SDK Distribution & Ecosystem: Windows/Unix one-line installers (`scripts/install.ps1`, `scripts/install.sh`), VS Code `.src` syntax & snippets extension (`editors/vscode-likha/`), & multi-stage `Dockerfile` cloud deployment templates (also scaffolded by `likha init`) | Done |
+| v1.4.0 (Milestone 1) | Language Server Protocol (LSP): zero-dependency Rust LSP 3.17 server (`src/lsp/`, `likha lsp` + standalone `likha-lsp` binary) providing real-time diagnostics, context-aware autocomplete, hover docs, cross-file go-to-definition, & signature help, integrated directly into `editors/vscode-likha/` | Done |

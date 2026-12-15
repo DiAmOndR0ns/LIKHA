@@ -141,13 +141,15 @@ curl -fsSL https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/inst
 cargo install --path .
 ```
 
-## VS Code Extension (`.src` Syntax Highlighting & Snippets)
+## VS Code Extension (`.src` Syntax Highlighting, Snippets & Live LSP)
+
+The VS Code extension connects automatically to `likha lsp` for live error squiggles, context-aware autocomplete (`db.`, `http.`, `crypto.`, imported modules), hover docs, Ctrl+Click go-to-definition, and function signature help — with zero `npm install` required.
 
 Install locally on Windows:
 ```bat
 xcopy /E /I /Y editors\vscode-likha "%USERPROFILE%\.vscode\extensions\likha-lang"
 ```
-Reload VS Code (`Ctrl+Shift+P` → **Developer: Reload Window**) to get `.src` highlighting, triple-quoted SQL strings, auto-indentation, and backend snippets (`lhttp`, `ldb`, `lroute`, `lclass`, `ljwt`).
+Reload VS Code (`Ctrl+Shift+P` → **Developer: Reload Window**) to activate syntax highlighting, live LSP intelligence, and backend snippets (`lhttp`, `ldb`, `lroute`, `lclass`, `ljwt`).
 
 ## Deploy with Docker (Railway / Render / Fly.io)
 

@@ -8,7 +8,7 @@ use std::{env, fs, process};
 
 use likha::target::{EmitKind, Target};
 use likha::{
-    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, native, parser,
+    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, lsp, native, parser,
     project, repl, sema, token, vm,
 };
 
@@ -671,6 +671,7 @@ fn print_usage() {
     println!("      --release                                   Enable optimizations");
     println!("      -o <path>                                   Output file path");
     println!("  likha disasm <file.lbc|file.src>                Disassemble bytecode instructions");
+    println!("  likha lsp                                       Start the Likha Language Server (LSP over stdio)");
     println!("  likha target list                               List compilation targets");
     println!("  likha clean                                     Remove generated .lbc/.ll artifacts");
     println!("  likha tokens <file.src>                         Print lexer tokens for a file");
@@ -732,6 +733,17 @@ fn main() {
         ["disasm", path] => {
             disasm_file(path);
         }
+        ["lsp"] => match lsp::run_stdio_server() {
+            Ok(clean) => {
+                if !clean {
+                    process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("LSP I/O error: {}", error);
+                process::exit(1);
+            }
+        },
         ["target", "list"] => {
             print_targets();
         }

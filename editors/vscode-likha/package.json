@@ -1,16 +1,21 @@
 {
   "name": "likha-lang",
   "displayName": "Likha Language",
-  "description": "Syntax highlighting, indentation rules, and backend snippets for the Likha programming language (.src).",
-  "version": "1.3.0",
+  "description": "Syntax highlighting, Language Server Protocol (LSP) diagnostics, autocomplete, hover docs, go-to-definition, signature help, and snippets for Likha (.src).",
+  "version": "1.4.0",
   "publisher": "likha-lang",
   "engines": {
     "vscode": "^1.75.0"
   },
   "categories": [
     "Programming Languages",
-    "Snippets"
+    "Snippets",
+    "Linters"
   ],
+  "activationEvents": [
+    "onLanguage:likha"
+  ],
+  "main": "./extension.js",
   "contributes": {
     "languages": [
       {
@@ -37,6 +42,16 @@
         "language": "likha",
         "path": "./snippets/likha.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Likha",
+      "properties": {
+        "likha.executablePath": {
+          "type": "string",
+          "default": "likha",
+          "description": "Path to the 'likha' CLI executable used to launch the Likha Language Server ('likha lsp')."
+        }
+      }
+    }
   }
 }

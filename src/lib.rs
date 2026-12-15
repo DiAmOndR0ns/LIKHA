@@ -11,6 +11,7 @@ pub mod json;
 pub mod lexer;
 pub mod llvm_ir;
 pub mod loader;
+pub mod lsp;
 pub mod native;
 pub mod parser;
 pub mod project;
