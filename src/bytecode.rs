@@ -1,4 +1,5 @@
 use std::fmt;
+use std::rc::Rc;
 
 pub const LBC_MAGIC: &[u8; 4] = b"LKBC";
 pub const LBC_FORMAT_VERSION: u16 = 1;
@@ -30,7 +31,7 @@ pub enum Constant {
     Bool(bool),
     Number(f64),
     String(String),
-    Function(FunctionChunk),
+    Function(Rc<FunctionChunk>),
 }
 
 impl fmt::Display for Constant {
@@ -671,7 +672,7 @@ fn decode_chunk(reader: &mut ByteReader<'_>) -> Result<FunctionChunk, BytecodeEr
             1 => Constant::Bool(reader.read_u8()? != 0),
             2 => Constant::Number(reader.read_f64()?),
             3 => Constant::String(reader.read_string()?),
-            4 => Constant::Function(decode_chunk(reader)?),
+            4 => Constant::Function(Rc::new(decode_chunk(reader)?)),
             other => {
                 return Err(BytecodeError::CorruptData(format!(
                     "Unknown constant tag: {}",

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::rc::Rc;
 
 use crate::ast::{BinaryOp, Expr, ExprKind, Literal, LogicalOp, Program, Stmt, StmtKind, UnaryOp};
 use crate::bytecode::{BytecodeModule, Constant, FunctionChunk, Instruction, Span, UpvalueDesc};
@@ -89,7 +90,10 @@ impl Compiler {
         self.emit(Instruction::LoadNull, end_span);
         self.emit(Instruction::Return, end_span);
 
-        let main = self.frames.pop().expect("main frame missing").chunk;
+        let mut main = self.frames.pop().expect("main frame missing").chunk;
+        if self.options.optimize {
+            optimize_chunk(&mut main);
+        }
         let module = BytecodeModule::new(main, self.options.optimize);
         module.validate().map_err(|e| CompileError {
             message: e.to_string(),
@@ -384,13 +388,26 @@ impl Compiler {
                 then_branch,
                 else_branch,
             } => {
+                if self.options.optimize {
+                    if let Some(cond_lit) = fold_constant_expr(condition) {
+                        if literal_is_truthy(&cond_lit) {
+                            self.begin_scope();
+                            self.compile_block_stmts(then_branch)?;
+                            self.end_scope(span);
+                        } else if let Some(else_stmts) = else_branch {
+                            self.begin_scope();
+                            self.compile_block_stmts(else_stmts)?;
+                            self.end_scope(span);
+                        }
+                        return Ok(());
+                    }
+                }
+
                 self.compile_expr(condition)?;
                 let jump_to_else = self.emit(Instruction::JumpIfFalse(0), span);
 
                 self.begin_scope();
-                for s in then_branch {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block_stmts(then_branch)?;
                 self.end_scope(span);
 
                 if let Some(else_stmts) = else_branch {
@@ -399,9 +416,7 @@ impl Compiler {
                     self.patch_jump(jump_to_else, else_start);
 
                     self.begin_scope();
-                    for s in else_stmts {
-                        self.compile_stmt(s)?;
-                    }
+                    self.compile_block_stmts(else_stmts)?;
                     self.end_scope(span);
 
                     let end_offset = self.current_offset();
@@ -413,9 +428,25 @@ impl Compiler {
                 Ok(())
             }
             StmtKind::While { condition, body } => {
+                let const_cond = if self.options.optimize {
+                    fold_constant_expr(condition)
+                } else {
+                    None
+                };
+                if let Some(ref lit) = const_cond {
+                    if !literal_is_truthy(lit) {
+                        return Ok(());
+                    }
+                }
+
                 let loop_start = self.current_offset();
-                self.compile_expr(condition)?;
-                let exit_jump = self.emit(Instruction::JumpIfFalse(0), span);
+                let exit_jump = if const_cond.is_some() {
+                    // Constant truthy loop (e.g. `while true:`): skip per-iteration condition check.
+                    None
+                } else {
+                    self.compile_expr(condition)?;
+                    Some(self.emit(Instruction::JumpIfFalse(0), span))
+                };
 
                 let outer_depth = self.current().scope_depth;
                 let try_depth = self.current().try_depth;
@@ -428,14 +459,14 @@ impl Compiler {
                 });
 
                 self.begin_scope();
-                for s in body {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block_stmts(body)?;
                 self.end_scope(span);
 
                 self.emit(Instruction::Jump(loop_start as u32), span);
                 let after_loop = self.current_offset();
-                self.patch_jump(exit_jump, after_loop);
+                if let Some(ej) = exit_jump {
+                    self.patch_jump(ej, after_loop);
+                }
 
                 let loop_ctx = self.current_mut().loops.pop().unwrap();
                 for brk in loop_ctx.break_jumps {
@@ -764,15 +795,13 @@ impl Compiler {
             self.declare_local(param.clone());
         }
 
-        for stmt in body {
-            self.compile_stmt(stmt)?;
-        }
+        self.compile_block_stmts(body)?;
 
         self.emit(Instruction::LoadNull, span);
         self.emit(Instruction::Return, span);
 
         let compiled = self.frames.pop().expect("function frame missing").chunk;
-        Ok(self.add_constant(Constant::Function(compiled)))
+        Ok(self.add_constant(Constant::Function(Rc::new(compiled))))
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), CompileError> {
@@ -844,6 +873,28 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Logical { left, op, right } => {
+                if self.options.optimize {
+                    if let Some(lhs) = fold_constant_expr(left) {
+                        match op {
+                            LogicalOp::And => {
+                                if literal_is_truthy(&lhs) {
+                                    return self.compile_expr(right);
+                                } else {
+                                    self.emit_literal(&lhs, span);
+                                    return Ok(());
+                                }
+                            }
+                            LogicalOp::Or => {
+                                if literal_is_truthy(&lhs) {
+                                    self.emit_literal(&lhs, span);
+                                    return Ok(());
+                                } else {
+                                    return self.compile_expr(right);
+                                }
+                            }
+                        }
+                    }
+                }
                 self.compile_expr(left)?;
                 let short_circuit = match op {
                     LogicalOp::And => self.emit(Instruction::JumpIfFalsePeek(0), span),
@@ -950,6 +1001,67 @@ impl Compiler {
         };
         self.emit(inst, span);
     }
+
+    fn compile_block_stmts(&mut self, stmts: &[Stmt]) -> Result<(), CompileError> {
+        for s in stmts {
+            self.compile_stmt(s)?;
+            if self.options.optimize
+                && matches!(
+                    s.kind,
+                    StmtKind::Return { .. } | StmtKind::Break | StmtKind::Continue
+                )
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn optimize_chunk(chunk: &mut FunctionChunk) {
+    // Recursively optimize nested function chunks first.
+    for constant in &mut chunk.constants {
+        if let Constant::Function(child) = constant {
+            optimize_chunk(Rc::make_mut(child));
+        }
+    }
+
+    // Jump-threading pass: collapse jump-to-jump chains directly to the final target.
+    let len = chunk.instructions.len();
+    let resolve_jump = |instructions: &[Instruction], mut target: u32| -> u32 {
+        for _ in 0..16 {
+            let idx = target as usize;
+            if idx >= len {
+                break;
+            }
+            if let Instruction::Jump(next) = instructions[idx] {
+                if next == target {
+                    break;
+                }
+                target = next;
+            } else {
+                break;
+            }
+        }
+        target
+    };
+
+    let snapshot = chunk.instructions.clone();
+    for inst in &mut chunk.instructions {
+        match inst {
+            Instruction::Jump(t)
+            | Instruction::JumpIfFalse(t)
+            | Instruction::JumpIfFalsePeek(t)
+            | Instruction::JumpIfTruePeek(t)
+            | Instruction::PushTry(t) => {
+                *t = resolve_jump(&snapshot, *t);
+            }
+            Instruction::IterNext { exit_target, .. } => {
+                *exit_target = resolve_jump(&snapshot, *exit_target);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn fold_constant_expr(expr: &Expr) -> Option<Literal> {
@@ -999,7 +1111,29 @@ fn fold_constant_expr(expr: &Expr) -> Option<Literal> {
                 (BinaryOp::GreaterEqual, Literal::Number(a), Literal::Number(b)) => {
                     Some(Literal::Bool(a >= b))
                 }
+                (BinaryOp::In, Literal::String(needle), Literal::String(haystack)) => {
+                    Some(Literal::Bool(haystack.contains(&needle)))
+                }
                 _ => None,
+            }
+        }
+        ExprKind::Logical { left, op, right } => {
+            let lhs = fold_constant_expr(left)?;
+            match op {
+                LogicalOp::And => {
+                    if literal_is_truthy(&lhs) {
+                        fold_constant_expr(right)
+                    } else {
+                        Some(lhs)
+                    }
+                }
+                LogicalOp::Or => {
+                    if literal_is_truthy(&lhs) {
+                        Some(lhs)
+                    } else {
+                        fold_constant_expr(right)
+                    }
+                }
             }
         }
         _ => None,
@@ -1109,5 +1243,64 @@ catch err:
             .instructions
             .iter()
             .any(|i| matches!(i, Instruction::PushTry(_))));
+    }
+
+    #[test]
+    fn eliminates_dead_branches_code_and_threads_jumps_in_release_mode() {
+        let src = "\
+if false:
+    print(\"dead_if\")
+while false:
+    print(\"dead_while\")
+fn pick(x):
+    if x == 1:
+        return 10
+        print(\"dead_after_return\")
+    elif x == 2:
+        return 20
+    else:
+        return 30
+print(true and 42)
+print(false or 99)
+print(pick(2))
+";
+        let release_mod = compile_src(src, true);
+        // Dead string constants should never even enter the constant pool.
+        assert!(!release_mod
+            .main
+            .constants
+            .contains(&Constant::String("dead_if".into())));
+        assert!(!release_mod
+            .main
+            .constants
+            .contains(&Constant::String("dead_while".into())));
+
+        let pick = release_mod
+            .main
+            .constants
+            .iter()
+            .find_map(|c| match c {
+                Constant::Function(f) if f.name == "pick" => Some(f),
+                _ => None,
+            })
+            .expect("pick chunk missing");
+        assert!(!pick
+            .constants
+            .contains(&Constant::String("dead_after_return".into())));
+
+        // Verify jump-threading: no Jump in `pick` should point directly to another Jump.
+        for inst in &pick.instructions {
+            if let Instruction::Jump(target)
+            | Instruction::JumpIfFalse(target)
+            | Instruction::JumpIfFalsePeek(target)
+            | Instruction::JumpIfTruePeek(target) = *inst
+            {
+                assert!(
+                    !matches!(pick.instructions[target as usize], Instruction::Jump(_)),
+                    "unthreaded jump target {} in pick",
+                    target
+                );
+            }
+        }
     }
 }

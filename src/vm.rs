@@ -8,7 +8,9 @@ use crate::bytecode::{BytecodeModule, Constant, Instruction};
 use crate::http;
 use crate::interpreter::RuntimeError;
 use crate::runtime;
-use crate::value::{Builtin, ClassValue, ClosureValue, InstanceValue, UpvalueRef, UpvalueState, Value};
+use crate::value::{
+    Builtin, ClassValue, ClosureValue, InstanceValue, UpvalueRef, UpvalueState, Value,
+};
 
 const MAX_VM_FRAMES: usize = 256;
 
@@ -54,13 +56,13 @@ impl<W: Write> Vm<W> {
     }
 
     pub fn with_io(input: Box<dyn BufRead>, output: W) -> Self {
-        let mut globals = HashMap::new();
+        let mut globals = HashMap::with_capacity(64);
         for &builtin in Builtin::all() {
             globals.insert(builtin.name().to_string(), Value::Builtin(builtin));
         }
 
         Self {
-            stack: Vec::with_capacity(256),
+            stack: Vec::with_capacity(512),
             frames: Vec::with_capacity(64),
             globals,
             open_upvalues: Vec::new(),
@@ -93,410 +95,699 @@ impl<W: Write> Vm<W> {
             return_override: None,
         });
 
+        self.run_frames(0)
+    }
+
+    fn run_frames(&mut self, target_depth: usize) -> Result<Value, RuntimeError> {
         loop {
-            match self.step() {
-                Ok(Some(ret_val)) => return Ok(ret_val),
-                Ok(None) => {}
+            match self.exec_until_trap(target_depth) {
+                Ok(val) => return Ok(val),
                 Err(err) => {
-                    if let Some(handler) = self.try_handlers.pop() {
-                        self.frames.truncate(handler.frame_index + 1);
-                        self.close_upvalues_from(handler.stack_depth);
-                        self.stack.truncate(handler.stack_depth);
-                        self.stack.push(Value::String(err.message));
-                        self.frames[handler.frame_index].ip = handler.catch_ip;
-                    } else {
-                        return Err(err);
+                    if let Some(handler) = self.try_handlers.last().copied() {
+                        if handler.frame_index >= target_depth {
+                            self.try_handlers.pop();
+                            self.frames.truncate(handler.frame_index + 1);
+                            self.close_upvalues_from(handler.stack_depth);
+                            self.stack.truncate(handler.stack_depth);
+                            self.stack.push(Value::String(err.message));
+                            self.frames[handler.frame_index].ip = handler.catch_ip;
+                            continue;
+                        }
                     }
+                    return Err(err);
                 }
             }
         }
     }
 
-    fn step(&mut self) -> Result<Option<Value>, RuntimeError> {
-        let frame_idx = self.frames.len() - 1;
-        let ip = self.frames[frame_idx].ip;
-        let base = self.frames[frame_idx].base;
-        let closure = Rc::clone(&self.frames[frame_idx].closure);
-        let chunk = &closure.chunk;
+    fn exec_until_trap(&mut self, target_depth: usize) -> Result<Value, RuntimeError> {
+        let mut frame_idx = self.frames.len() - 1;
+        let mut closure = Rc::clone(&self.frames[frame_idx].closure);
+        let mut base = self.frames[frame_idx].base;
+        let mut ip = self.frames[frame_idx].ip;
 
-        let inst = chunk.instructions[ip];
-        let span = chunk.spans[ip];
-        let (line, column) = (span.line as usize, span.column as usize);
-        self.frames[frame_idx].ip = ip + 1;
+        loop {
+            let cur_ip = ip;
+            let inst = closure.chunk.instructions[cur_ip];
+            ip += 1;
 
-        match inst {
-            Instruction::LoadConst(idx) => {
-                let val = constant_to_value(&chunk.constants[idx as usize]);
-                self.stack.push(val);
-            }
-            Instruction::LoadNull => self.stack.push(Value::Null),
-            Instruction::LoadTrue => self.stack.push(Value::Bool(true)),
-            Instruction::LoadFalse => self.stack.push(Value::Bool(false)),
-            Instruction::Pop => {
-                self.pop(line, column)?;
-            }
-            Instruction::PopN(n) => {
-                let n = n as usize;
-                let new_len = self.stack.len().saturating_sub(n);
-                self.stack.truncate(new_len);
-            }
-            Instruction::Dup => {
-                let top = self.peek(0, line, column)?.clone();
-                self.stack.push(top);
-            }
-            Instruction::Dup2 => {
-                let a = self.peek(1, line, column)?.clone();
-                let b = self.peek(0, line, column)?.clone();
-                self.stack.push(a);
-                self.stack.push(b);
-            }
-            Instruction::LoadLocal(slot) => {
-                let val = self.stack[base + slot as usize].clone();
-                self.stack.push(val);
-            }
-            Instruction::StoreLocal(slot) => {
-                let val = self.pop(line, column)?;
-                self.stack[base + slot as usize] = val;
-            }
-            Instruction::LoadUpvalue(idx) => {
-                let uv = &closure.upvalues[idx as usize];
-                let val = match &*uv.borrow() {
-                    UpvalueState::Open(stack_idx) => self.stack[*stack_idx].clone(),
-                    UpvalueState::Closed(v) => v.clone(),
-                };
-                self.stack.push(val);
-            }
-            Instruction::StoreUpvalue(idx) => {
-                let val = self.pop(line, column)?;
-                let uv = &closure.upvalues[idx as usize];
-                let mut state = uv.borrow_mut();
-                match &mut *state {
-                    UpvalueState::Open(stack_idx) => self.stack[*stack_idx] = val,
-                    UpvalueState::Closed(slot) => *slot = val,
+            match inst {
+                Instruction::LoadConst(idx) => {
+                    let val = match &closure.chunk.constants[idx as usize] {
+                        Constant::Number(n) => Value::Number(*n),
+                        Constant::String(s) => Value::String(s.clone()),
+                        Constant::Bool(b) => Value::Bool(*b),
+                        Constant::Null => Value::Null,
+                        Constant::Function(chunk) => Value::new_closure(ClosureValue {
+                            chunk: Rc::clone(chunk),
+                            upvalues: Vec::new(),
+                        }),
+                    };
+                    self.stack.push(val);
                 }
-            }
-            Instruction::CloseUpvalue => {
-                let top_idx = self.stack.len().saturating_sub(1);
-                self.close_upvalues_from(top_idx);
-                self.stack.pop();
-            }
-            Instruction::DefineGlobal(idx) => {
-                let name = expect_const_name(&chunk.constants[idx as usize]);
-                let val = self.pop(line, column)?;
-                self.globals.insert(name.to_string(), val);
-            }
-            Instruction::LoadGlobal(idx) => {
-                let name = expect_const_name(&chunk.constants[idx as usize]);
-                let val = self
-                    .globals
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| RuntimeError {
-                        message: format!("Undefined variable '{}'.", name),
+                Instruction::LoadNull => self.stack.push(Value::Null),
+                Instruction::LoadTrue => self.stack.push(Value::Bool(true)),
+                Instruction::LoadFalse => self.stack.push(Value::Bool(false)),
+                Instruction::Pop => {
+                    if self.stack.pop().is_none() {
+                        let (line, column) = span_at(&closure, cur_ip);
+                        return Err(underflow_err(line, column));
+                    }
+                }
+                Instruction::PopN(n) => {
+                    let new_len = self.stack.len().saturating_sub(n as usize);
+                    self.stack.truncate(new_len);
+                }
+                Instruction::Dup => {
+                    let top = match self.stack.last() {
+                        Some(v) => v.clone(),
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    self.stack.push(top);
+                }
+                Instruction::Dup2 => {
+                    let len = self.stack.len();
+                    if len < 2 {
+                        let (line, column) = span_at(&closure, cur_ip);
+                        return Err(underflow_err(line, column));
+                    }
+                    let a = self.stack[len - 2].clone();
+                    let b = self.stack[len - 1].clone();
+                    self.stack.push(a);
+                    self.stack.push(b);
+                }
+                Instruction::LoadLocal(slot) => {
+                    let val = self.stack[base + slot as usize].clone();
+                    self.stack.push(val);
+                }
+                Instruction::StoreLocal(slot) => {
+                    let val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    self.stack[base + slot as usize] = val;
+                }
+                Instruction::LoadUpvalue(idx) => {
+                    let uv = &closure.upvalues[idx as usize];
+                    let val = match &*uv.borrow() {
+                        UpvalueState::Open(stack_idx) => self.stack[*stack_idx].clone(),
+                        UpvalueState::Closed(v) => v.clone(),
+                    };
+                    self.stack.push(val);
+                }
+                Instruction::StoreUpvalue(idx) => {
+                    let val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    let uv = &closure.upvalues[idx as usize];
+                    let mut state = uv.borrow_mut();
+                    match &mut *state {
+                        UpvalueState::Open(stack_idx) => self.stack[*stack_idx] = val,
+                        UpvalueState::Closed(slot) => *slot = val,
+                    }
+                }
+                Instruction::CloseUpvalue => {
+                    let top_idx = self.stack.len().saturating_sub(1);
+                    self.close_upvalues_from(top_idx);
+                    self.stack.pop();
+                }
+                Instruction::DefineGlobal(idx) => {
+                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    self.globals.insert(name.to_string(), val);
+                }
+                Instruction::LoadGlobal(idx) => {
+                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    match self.globals.get(name) {
+                        Some(val) => self.stack.push(val.clone()),
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(RuntimeError {
+                                message: format!("Undefined variable '{}'.", name),
+                                line,
+                                column,
+                            });
+                        }
+                    }
+                }
+                Instruction::StoreGlobal(idx) => {
+                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    if let Some(slot) = self.globals.get_mut(name) {
+                        *slot = val;
+                    } else {
+                        let (line, column) = span_at(&closure, cur_ip);
+                        return Err(RuntimeError {
+                            message: format!("Undefined variable '{}'.", name),
+                            line,
+                            column,
+                        });
+                    }
+                }
+
+                // --- Hot-path inlined numeric arithmetic & comparisons ---
+                Instruction::Add => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let Value::Number(b) = self.stack[len - 1] {
+                            if let Value::Number(a) = &mut self.stack[len - 2] {
+                                *a += b;
+                                self.stack.pop();
+                                continue;
+                            }
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Add, line, column)?;
+                }
+                Instruction::Sub => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let Value::Number(b) = self.stack[len - 1] {
+                            if let Value::Number(a) = &mut self.stack[len - 2] {
+                                *a -= b;
+                                self.stack.pop();
+                                continue;
+                            }
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Sub, line, column)?;
+                }
+                Instruction::Mul => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let Value::Number(b) = self.stack[len - 1] {
+                            if let Value::Number(a) = &mut self.stack[len - 2] {
+                                *a *= b;
+                                self.stack.pop();
+                                continue;
+                            }
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Mul, line, column)?;
+                }
+                Instruction::Div => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let Value::Number(b) = self.stack[len - 1] {
+                            if b != 0.0 {
+                                if let Value::Number(a) = &mut self.stack[len - 2] {
+                                    *a /= b;
+                                    self.stack.pop();
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Div, line, column)?;
+                }
+                Instruction::Mod => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let Value::Number(b) = self.stack[len - 1] {
+                            if b != 0.0 {
+                                if let Value::Number(a) = &mut self.stack[len - 2] {
+                                    *a %= b;
+                                    self.stack.pop();
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Mod, line, column)?;
+                }
+                Instruction::Equal => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a == *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::EqualEqual, line, column)?;
+                }
+                Instruction::NotEqual => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a != *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::BangEqual, line, column)?;
+                }
+                Instruction::Less => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a < *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Less, line, column)?;
+                }
+                Instruction::LessEqual => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a <= *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::LessEqual, line, column)?;
+                }
+                Instruction::Greater => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a > *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::Greater, line, column)?;
+                }
+                Instruction::GreaterEqual => {
+                    let len = self.stack.len();
+                    if len >= 2 {
+                        if let (Value::Number(a), Value::Number(b)) =
+                            (&self.stack[len - 2], &self.stack[len - 1])
+                        {
+                            let res = *a >= *b;
+                            self.stack[len - 2] = Value::Bool(res);
+                            self.stack.pop();
+                            continue;
+                        }
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::GreaterEqual, line, column)?;
+                }
+                Instruction::In => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.binary_op(BinaryOp::In, line, column)?;
+                }
+                Instruction::Negate => {
+                    if let Some(Value::Number(n)) = self.stack.last_mut() {
+                        *n = -*n;
+                        continue;
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let val = self.pop(line, column)?;
+                    let res = runtime::eval_unary(UnaryOp::Negate, val, line, column)?;
+                    self.stack.push(res);
+                }
+                Instruction::Not => {
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Value::Bool(!top.is_truthy());
+                        continue;
+                    }
+                    let (line, column) = span_at(&closure, cur_ip);
+                    return Err(underflow_err(line, column));
+                }
+
+                // --- Containers, indexing & properties ---
+                Instruction::BuildList(n) => {
+                    let n = n as usize;
+                    let start = self.stack.len() - n;
+                    let items: Vec<Value> = self.stack.drain(start..).collect();
+                    self.stack.push(Value::new_list(items));
+                }
+                Instruction::BuildDict(n) => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let n = n as usize;
+                    let start = self.stack.len() - (n * 2);
+                    let flat: Vec<Value> = self.stack.drain(start..).collect();
+                    let mut entries: Vec<(String, Value)> = Vec::with_capacity(n);
+                    let mut iter = flat.into_iter();
+                    while let (Some(k_val), Some(v_val)) = (iter.next(), iter.next()) {
+                        let key = match k_val {
+                            Value::String(k) => k,
+                            other => {
+                                return Err(RuntimeError {
+                                    message: format!(
+                                        "Dictionary keys must be Strings, found {}.",
+                                        other.type_name()
+                                    ),
+                                    line,
+                                    column,
+                                })
+                            }
+                        };
+                        if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == &key) {
+                            *existing = v_val;
+                        } else {
+                            entries.push((key, v_val));
+                        }
+                    }
+                    self.stack.push(Value::new_dict(entries));
+                }
+                Instruction::GetIndex => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let index = self.pop(line, column)?;
+                    let target = self.pop(line, column)?;
+                    let val = runtime::get_index(target, index, line, column)?;
+                    self.stack.push(val);
+                }
+                Instruction::SetIndex => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let value = self.pop(line, column)?;
+                    let index = self.pop(line, column)?;
+                    let target = self.pop(line, column)?;
+                    runtime::set_index(target, index, value, line, column)?;
+                }
+                Instruction::GetProp(idx) => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let obj = self.pop(line, column)?;
+                    let val = runtime::get_property(obj, name, line, column)?;
+                    self.stack.push(val);
+                }
+                Instruction::SetProp(idx) => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let value = self.pop(line, column)?;
+                    let obj = self.pop(line, column)?;
+                    runtime::set_property(obj, name, value, line, column)?;
+                }
+                Instruction::BuildTuple(n) => {
+                    let n = n as usize;
+                    let start = self.stack.len() - n;
+                    let items: Vec<Value> = self.stack.drain(start..).collect();
+                    self.stack.push(Value::new_tuple(items));
+                }
+                Instruction::Unpack(n) => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let seq = self.pop(line, column)?;
+                    let items = runtime::unpack_sequence(seq, n as usize, line, column)?;
+                    self.stack.extend(items);
+                }
+
+                // --- Control flow & iteration (direct register IP updates) ---
+                Instruction::Jump(target) => {
+                    ip = target as usize;
+                }
+                Instruction::JumpIfFalse(target) => {
+                    let cond = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    if !cond.is_truthy() {
+                        ip = target as usize;
+                    }
+                }
+                Instruction::JumpIfFalsePeek(target) => {
+                    let cond = match self.stack.last() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    if !cond.is_truthy() {
+                        ip = target as usize;
+                    }
+                }
+                Instruction::JumpIfTruePeek(target) => {
+                    let cond = match self.stack.last() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    if cond.is_truthy() {
+                        ip = target as usize;
+                    }
+                }
+                Instruction::MakeIter => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let iterable = self.pop(line, column)?;
+                    let items = runtime::make_iterable_items(iterable, line, column)?;
+                    self.stack.push(Value::new_list(items));
+                }
+                Instruction::IterNext {
+                    list_slot,
+                    idx_slot,
+                    exit_target,
+                } => {
+                    let idx_pos = base + idx_slot as usize;
+                    let idx = match &self.stack[idx_pos] {
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let next_item = match &self.stack[base + list_slot as usize] {
+                        Value::List(items) => items.borrow().get(idx).cloned(),
+                        _ => None,
+                    };
+                    if let Some(item) = next_item {
+                        if let Value::Number(n) = &mut self.stack[idx_pos] {
+                            *n = (idx + 1) as f64;
+                        } else {
+                            self.stack[idx_pos] = Value::Number((idx + 1) as f64);
+                        }
+                        self.stack.push(item);
+                    } else {
+                        ip = exit_target as usize;
+                    }
+                }
+
+                // --- Closures, calls, classes, modules & returns ---
+                Instruction::Closure(idx) => {
+                    let func_chunk = match &closure.chunk.constants[idx as usize] {
+                        Constant::Function(c) => Rc::clone(c),
+                        _ => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(RuntimeError {
+                                message:
+                                    "Corrupt bytecode: expected Function constant for CLOSURE."
+                                        .to_string(),
+                                line,
+                                column,
+                            });
+                        }
+                    };
+                    let mut captured = Vec::with_capacity(func_chunk.upvalues.len());
+                    for uv in &func_chunk.upvalues {
+                        if uv.is_local {
+                            captured.push(self.capture_upvalue(base + uv.index as usize));
+                        } else {
+                            captured.push(Rc::clone(&closure.upvalues[uv.index as usize]));
+                        }
+                    }
+                    self.stack.push(Value::new_closure(ClosureValue {
+                        chunk: func_chunk,
+                        upvalues: captured,
+                    }));
+                }
+                Instruction::Call(argc) => {
+                    self.frames[frame_idx].ip = ip;
+                    let (line, column) = span_at(&closure, cur_ip);
+                    self.dispatch_call(argc as usize, line, column)?;
+                    let new_top = self.frames.len() - 1;
+                    if new_top != frame_idx {
+                        frame_idx = new_top;
+                        closure = Rc::clone(&self.frames[frame_idx].closure);
+                        base = self.frames[frame_idx].base;
+                        ip = self.frames[frame_idx].ip;
+                    }
+                }
+                Instruction::BuildModule {
+                    name_idx,
+                    export_count,
+                } => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let mod_name =
+                        expect_const_name(&closure.chunk.constants[name_idx as usize]).to_string();
+                    let count = export_count as usize;
+                    let start = self.stack.len() - (count * 2);
+                    let flat: Vec<Value> = self.stack.drain(start..).collect();
+                    let mut exports = HashMap::with_capacity(count);
+                    let mut iter = flat.into_iter();
+                    while let (Some(k_val), Some(v_val)) = (iter.next(), iter.next()) {
+                        let key = match k_val {
+                            Value::String(s) => s,
+                            _ => {
+                                return Err(RuntimeError {
+                                    message:
+                                        "Corrupt bytecode: expected String module export name."
+                                            .to_string(),
+                                    line,
+                                    column,
+                                })
+                            }
+                        };
+                        exports.insert(key, v_val);
+                    }
+                    self.stack.push(Value::new_module(mod_name, exports));
+                }
+                Instruction::BuildClass {
+                    name_idx,
+                    method_count,
+                    has_super,
+                } => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let class_name =
+                        expect_const_name(&closure.chunk.constants[name_idx as usize]).to_string();
+                    let count = method_count as usize;
+                    let pair_start = self.stack.len() - (count * 2);
+                    let flat: Vec<Value> = self.stack.drain(pair_start..).collect();
+                    let mut methods = HashMap::with_capacity(count);
+                    let mut iter = flat.into_iter();
+                    while let (Some(name_val), Some(method_val)) = (iter.next(), iter.next()) {
+                        let m_name = match name_val {
+                            Value::String(s) => s,
+                            _ => {
+                                return Err(RuntimeError {
+                                    message: "Corrupt bytecode: expected String method name."
+                                        .to_string(),
+                                    line,
+                                    column,
+                                })
+                            }
+                        };
+                        methods.insert(m_name, method_val);
+                    }
+
+                    let superclass = if has_super {
+                        let parent_val = self.pop(line, column)?;
+                        match parent_val {
+                            Value::Class(cls) => Some(cls),
+                            other => {
+                                return Err(RuntimeError {
+                                    message: format!(
+                                        "Superclass must be a Class, found {}.",
+                                        other.type_name()
+                                    ),
+                                    line,
+                                    column,
+                                })
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    self.stack.push(Value::new_class(ClassValue {
+                        name: class_name,
+                        superclass,
+                        methods,
+                    }));
+                }
+                Instruction::GetSuper(idx) => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let method_name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let superclass = self.pop(line, column)?;
+                    let receiver = self.pop(line, column)?;
+                    let bound = runtime::get_super_method(
+                        receiver,
+                        superclass,
+                        method_name,
+                        line,
+                        column,
+                    )?;
+                    self.stack.push(bound);
+                }
+                Instruction::Return => {
+                    let ret_val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    let finished = self.frames.pop().expect("call frame underflow");
+                    self.close_upvalues_from(finished.base);
+                    let final_val = finished.return_override.unwrap_or(ret_val);
+                    if self.frames.len() == target_depth {
+                        if target_depth == 0 {
+                            self.stack.clear();
+                        } else {
+                            self.stack.truncate(finished.base - 1);
+                        }
+                        return Ok(final_val);
+                    }
+                    // Drop locals, arguments, and the callee slot at `finished.base - 1`.
+                    self.stack.truncate(finished.base - 1);
+                    self.stack.push(final_val);
+                    frame_idx = self.frames.len() - 1;
+                    closure = Rc::clone(&self.frames[frame_idx].closure);
+                    base = self.frames[frame_idx].base;
+                    ip = self.frames[frame_idx].ip;
+                }
+                Instruction::PushTry(target) => {
+                    self.try_handlers.push(TryHandler {
+                        frame_index: frame_idx,
+                        catch_ip: target as usize,
+                        stack_depth: self.stack.len(),
+                    });
+                }
+                Instruction::PopTry => {
+                    self.try_handlers.pop();
+                }
+                Instruction::Print => {
+                    let (line, column) = span_at(&closure, cur_ip);
+                    let val = self.pop(line, column)?;
+                    writeln!(self.output, "{}", val).map_err(|err| RuntimeError {
+                        message: format!("Failed to write output: {}", err),
                         line,
                         column,
                     })?;
-                self.stack.push(val);
-            }
-            Instruction::StoreGlobal(idx) => {
-                let name = expect_const_name(&chunk.constants[idx as usize]);
-                let val = self.pop(line, column)?;
-                if let Some(slot) = self.globals.get_mut(name) {
-                    *slot = val;
-                } else {
-                    return Err(RuntimeError {
-                        message: format!("Undefined variable '{}'.", name),
-                        line,
-                        column,
-                    });
                 }
-            }
-            Instruction::Add => self.binary_op(BinaryOp::Add, line, column)?,
-            Instruction::Sub => self.binary_op(BinaryOp::Sub, line, column)?,
-            Instruction::Mul => self.binary_op(BinaryOp::Mul, line, column)?,
-            Instruction::Div => self.binary_op(BinaryOp::Div, line, column)?,
-            Instruction::Mod => self.binary_op(BinaryOp::Mod, line, column)?,
-            Instruction::Equal => self.binary_op(BinaryOp::EqualEqual, line, column)?,
-            Instruction::NotEqual => self.binary_op(BinaryOp::BangEqual, line, column)?,
-            Instruction::Less => self.binary_op(BinaryOp::Less, line, column)?,
-            Instruction::LessEqual => self.binary_op(BinaryOp::LessEqual, line, column)?,
-            Instruction::Greater => self.binary_op(BinaryOp::Greater, line, column)?,
-            Instruction::GreaterEqual => self.binary_op(BinaryOp::GreaterEqual, line, column)?,
-            Instruction::In => self.binary_op(BinaryOp::In, line, column)?,
-            Instruction::Negate => {
-                let val = self.pop(line, column)?;
-                let res = runtime::eval_unary(UnaryOp::Negate, val, line, column)?;
-                self.stack.push(res);
-            }
-            Instruction::Not => {
-                let val = self.pop(line, column)?;
-                let res = runtime::eval_unary(UnaryOp::Not, val, line, column)?;
-                self.stack.push(res);
-            }
-            Instruction::BuildList(n) => {
-                let n = n as usize;
-                let start = self.stack.len() - n;
-                let items: Vec<Value> = self.stack.drain(start..).collect();
-                self.stack.push(Value::new_list(items));
-            }
-            Instruction::BuildDict(n) => {
-                let n = n as usize;
-                let start = self.stack.len() - (n * 2);
-                let flat: Vec<Value> = self.stack.drain(start..).collect();
-                let mut entries: Vec<(String, Value)> = Vec::with_capacity(n);
-                let mut iter = flat.into_iter();
-                while let (Some(k_val), Some(v_val)) = (iter.next(), iter.next()) {
-                    let key = match k_val {
-                        Value::String(k) => k,
-                        other => {
-                            return Err(RuntimeError {
-                                message: format!(
-                                    "Dictionary keys must be Strings, found {}.",
-                                    other.type_name()
-                                ),
-                                line,
-                                column,
-                            })
-                        }
-                    };
-                    if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == &key) {
-                        *existing = v_val;
-                    } else {
-                        entries.push((key, v_val));
-                    }
-                }
-                self.stack.push(Value::new_dict(entries));
-            }
-            Instruction::GetIndex => {
-                let index = self.pop(line, column)?;
-                let target = self.pop(line, column)?;
-                let val = runtime::get_index(target, index, line, column)?;
-                self.stack.push(val);
-            }
-            Instruction::SetIndex => {
-                let value = self.pop(line, column)?;
-                let index = self.pop(line, column)?;
-                let target = self.pop(line, column)?;
-                runtime::set_index(target, index, value, line, column)?;
-            }
-            Instruction::GetProp(idx) => {
-                let name = expect_const_name(&chunk.constants[idx as usize]);
-                let obj = self.pop(line, column)?;
-                let val = runtime::get_property(obj, name, line, column)?;
-                self.stack.push(val);
-            }
-            Instruction::SetProp(idx) => {
-                let name = expect_const_name(&chunk.constants[idx as usize]);
-                let value = self.pop(line, column)?;
-                let obj = self.pop(line, column)?;
-                runtime::set_property(obj, name, value, line, column)?;
-            }
-            Instruction::BuildTuple(n) => {
-                let n = n as usize;
-                let start = self.stack.len() - n;
-                let items: Vec<Value> = self.stack.drain(start..).collect();
-                self.stack.push(Value::new_tuple(items));
-            }
-            Instruction::Unpack(n) => {
-                let seq = self.pop(line, column)?;
-                let items = runtime::unpack_sequence(seq, n as usize, line, column)?;
-                for item in items {
-                    self.stack.push(item);
-                }
-            }
-            Instruction::Jump(target) => {
-                self.frames[frame_idx].ip = target as usize;
-            }
-            Instruction::JumpIfFalse(target) => {
-                let cond = self.pop(line, column)?;
-                if !cond.is_truthy() {
-                    self.frames[frame_idx].ip = target as usize;
-                }
-            }
-            Instruction::JumpIfFalsePeek(target) => {
-                let cond = self.peek(0, line, column)?;
-                if !cond.is_truthy() {
-                    self.frames[frame_idx].ip = target as usize;
-                }
-            }
-            Instruction::JumpIfTruePeek(target) => {
-                let cond = self.peek(0, line, column)?;
-                if cond.is_truthy() {
-                    self.frames[frame_idx].ip = target as usize;
-                }
-            }
-            Instruction::MakeIter => {
-                let iterable = self.pop(line, column)?;
-                let items = runtime::make_iterable_items(iterable, line, column)?;
-                self.stack.push(Value::new_list(items));
-            }
-            Instruction::IterNext {
-                list_slot,
-                idx_slot,
-                exit_target,
-            } => {
-                let idx = match &self.stack[base + idx_slot as usize] {
-                    Value::Number(n) => *n as usize,
-                    _ => 0,
-                };
-                let next_item = match &self.stack[base + list_slot as usize] {
-                    Value::List(items) => items.borrow().get(idx).cloned(),
-                    _ => None,
-                };
-                if let Some(item) = next_item {
-                    self.stack[base + idx_slot as usize] = Value::Number((idx + 1) as f64);
-                    self.stack.push(item);
-                } else {
-                    self.frames[frame_idx].ip = exit_target as usize;
-                }
-            }
-            Instruction::Closure(idx) => {
-                let func_chunk = match &chunk.constants[idx as usize] {
-                    Constant::Function(c) => c.clone(),
-                    _ => {
-                        return Err(RuntimeError {
-                            message: "Corrupt bytecode: expected Function constant for CLOSURE."
-                                .to_string(),
-                            line,
-                            column,
-                        })
-                    }
-                };
-                let mut captured = Vec::with_capacity(func_chunk.upvalues.len());
-                for uv in &func_chunk.upvalues {
-                    if uv.is_local {
-                        captured.push(self.capture_upvalue(base + uv.index as usize));
-                    } else {
-                        captured.push(Rc::clone(&closure.upvalues[uv.index as usize]));
-                    }
-                }
-                self.stack.push(Value::new_closure(ClosureValue {
-                    chunk: Rc::new(func_chunk),
-                    upvalues: captured,
-                }));
-            }
-            Instruction::Call(argc) => {
-                self.dispatch_call(argc as usize, line, column)?;
-            }
-            Instruction::BuildModule {
-                name_idx,
-                export_count,
-            } => {
-                let mod_name = expect_const_name(&chunk.constants[name_idx as usize]).to_string();
-                let count = export_count as usize;
-                let start = self.stack.len() - (count * 2);
-                let flat: Vec<Value> = self.stack.drain(start..).collect();
-                let mut exports = HashMap::with_capacity(count);
-                let mut iter = flat.into_iter();
-                while let (Some(k_val), Some(v_val)) = (iter.next(), iter.next()) {
-                    let key = match k_val {
-                        Value::String(s) => s,
-                        _ => {
-                            return Err(RuntimeError {
-                                message: "Corrupt bytecode: expected String module export name."
-                                    .to_string(),
-                                line,
-                                column,
-                            })
-                        }
-                    };
-                    exports.insert(key, v_val);
-                }
-                self.stack.push(Value::new_module(mod_name, exports));
-            }
-            Instruction::BuildClass {
-                name_idx,
-                method_count,
-                has_super,
-            } => {
-                let class_name = expect_const_name(&chunk.constants[name_idx as usize]).to_string();
-                let count = method_count as usize;
-                let pair_start = self.stack.len() - (count * 2);
-                let flat: Vec<Value> = self.stack.drain(pair_start..).collect();
-                let mut methods = HashMap::with_capacity(count);
-                let mut iter = flat.into_iter();
-                while let (Some(name_val), Some(method_val)) = (iter.next(), iter.next()) {
-                    let m_name = match name_val {
-                        Value::String(s) => s,
-                        _ => {
-                            return Err(RuntimeError {
-                                message: "Corrupt bytecode: expected String method name."
-                                    .to_string(),
-                                line,
-                                column,
-                            })
-                        }
-                    };
-                    methods.insert(m_name, method_val);
-                }
-
-                let superclass = if has_super {
-                    let parent_val = self.pop(line, column)?;
-                    match parent_val {
-                        Value::Class(cls) => Some(cls),
-                        other => {
-                            return Err(RuntimeError {
-                                message: format!(
-                                    "Superclass must be a Class, found {}.",
-                                    other.type_name()
-                                ),
-                                line,
-                                column,
-                            })
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                self.stack.push(Value::new_class(ClassValue {
-                    name: class_name,
-                    superclass,
-                    methods,
-                }));
-            }
-            Instruction::GetSuper(idx) => {
-                let method_name = expect_const_name(&chunk.constants[idx as usize]);
-                let superclass = self.pop(line, column)?;
-                let receiver = self.pop(line, column)?;
-                let bound =
-                    runtime::get_super_method(receiver, superclass, method_name, line, column)?;
-                self.stack.push(bound);
-            }
-            Instruction::Return => {
-                let ret_val = self.pop(line, column)?;
-                let finished = self.frames.pop().expect("call frame underflow");
-                self.close_upvalues_from(finished.base);
-                let final_val = finished.return_override.unwrap_or(ret_val);
-                if self.frames.is_empty() {
-                    self.stack.clear();
-                    return Ok(Some(final_val));
-                }
-                // Drop locals, arguments, and the callee slot at `finished.base - 1`.
-                self.stack.truncate(finished.base - 1);
-                self.stack.push(final_val);
-            }
-            Instruction::PushTry(target) => {
-                self.try_handlers.push(TryHandler {
-                    frame_index: frame_idx,
-                    catch_ip: target as usize,
-                    stack_depth: self.stack.len(),
-                });
-            }
-            Instruction::PopTry => {
-                self.try_handlers.pop();
-            }
-            Instruction::Print => {
-                let val = self.pop(line, column)?;
-                writeln!(self.output, "{}", val).map_err(|err| RuntimeError {
-                    message: format!("Failed to write output: {}", err),
-                    line,
-                    column,
-                })?;
             }
         }
-
-        Ok(None)
     }
 
     fn dispatch_call(&mut self, argc: usize, line: usize, column: usize) -> Result<(), RuntimeError> {
@@ -693,9 +984,7 @@ impl<W: Write> Vm<W> {
 
         let argc = args.len();
         self.stack.push(callee);
-        for arg in args {
-            self.stack.push(arg);
-        }
+        self.stack.extend(args);
 
         if let Err(err) = self.dispatch_call(argc, line, column) {
             self.frames.truncate(target_depth);
@@ -709,36 +998,19 @@ impl<W: Write> Vm<W> {
             return self.pop(line, column);
         }
 
-        loop {
-            match self.step() {
-                Ok(Some(ret_val)) => return Ok(ret_val),
-                Ok(None) => {
-                    if self.frames.len() == target_depth {
-                        return self.pop(line, column);
-                    }
-                }
-                Err(err) => {
-                    if let Some(handler) = self.try_handlers.last().copied() {
-                        if handler.frame_index >= target_depth {
-                            self.try_handlers.pop();
-                            self.frames.truncate(handler.frame_index + 1);
-                            self.close_upvalues_from(handler.stack_depth);
-                            self.stack.truncate(handler.stack_depth);
-                            self.stack.push(Value::String(err.message));
-                            self.frames[handler.frame_index].ip = handler.catch_ip;
-                            continue;
-                        }
-                    }
-                    self.frames.truncate(target_depth);
-                    self.try_handlers.truncate(saved_try_len);
-                    self.close_upvalues_from(saved_stack_len);
-                    self.stack.truncate(saved_stack_len);
-                    return Err(err);
-                }
+        match self.run_frames(target_depth) {
+            Ok(val) => Ok(val),
+            Err(err) => {
+                self.frames.truncate(target_depth);
+                self.try_handlers.truncate(saved_try_len);
+                self.close_upvalues_from(saved_stack_len);
+                self.stack.truncate(saved_stack_len);
+                Err(err)
             }
         }
     }
 
+    #[inline(never)]
     fn binary_op(&mut self, op: BinaryOp, line: usize, column: usize) -> Result<(), RuntimeError> {
         let right = self.pop(line, column)?;
         let left = self.pop(line, column)?;
@@ -748,23 +1020,7 @@ impl<W: Write> Vm<W> {
     }
 
     fn pop(&mut self, line: usize, column: usize) -> Result<Value, RuntimeError> {
-        self.stack.pop().ok_or_else(|| RuntimeError {
-            message: "VM stack underflow.".to_string(),
-            line,
-            column,
-        })
-    }
-
-    fn peek(&self, distance: usize, line: usize, column: usize) -> Result<&Value, RuntimeError> {
-        let len = self.stack.len();
-        if distance >= len {
-            return Err(RuntimeError {
-                message: "VM stack underflow.".to_string(),
-                line,
-                column,
-            });
-        }
-        Ok(&self.stack[len - 1 - distance])
+        self.stack.pop().ok_or_else(|| underflow_err(line, column))
     }
 
     fn capture_upvalue(&mut self, stack_idx: usize) -> UpvalueRef {
@@ -778,7 +1034,11 @@ impl<W: Write> Vm<W> {
         cell
     }
 
+    #[inline]
     fn close_upvalues_from(&mut self, min_slot: usize) {
+        if self.open_upvalues.is_empty() {
+            return;
+        }
         let stack = &self.stack;
         self.open_upvalues.retain(|uv| {
             let mut state = uv.borrow_mut();
@@ -793,19 +1053,22 @@ impl<W: Write> Vm<W> {
     }
 }
 
-fn constant_to_value(constant: &Constant) -> Value {
-    match constant {
-        Constant::Null => Value::Null,
-        Constant::Bool(b) => Value::Bool(*b),
-        Constant::Number(n) => Value::Number(*n),
-        Constant::String(s) => Value::String(s.clone()),
-        Constant::Function(chunk) => Value::new_closure(ClosureValue {
-            chunk: Rc::new(chunk.clone()),
-            upvalues: Vec::new(),
-        }),
+#[inline]
+fn span_at(closure: &Rc<ClosureValue>, ip: usize) -> (usize, usize) {
+    let span = closure.chunk.spans[ip];
+    (span.line as usize, span.column as usize)
+}
+
+#[cold]
+fn underflow_err(line: usize, column: usize) -> RuntimeError {
+    RuntimeError {
+        message: "VM stack underflow.".to_string(),
+        line,
+        column,
     }
 }
 
+#[inline]
 fn expect_const_name(constant: &Constant) -> &str {
     match constant {
         Constant::String(s) => s.as_str(),

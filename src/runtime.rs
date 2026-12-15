@@ -41,10 +41,16 @@ pub fn eval_binary(
     match op {
         BinaryOp::Add => match (left, right) {
             (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
-            (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{}{}", a, b))),
+            (Value::String(mut a), Value::String(b)) => {
+                a.push_str(&b);
+                Ok(Value::String(a))
+            }
             (Value::List(a), Value::List(b)) => {
-                let mut combined = a.borrow().clone();
-                combined.extend(b.borrow().iter().cloned());
+                let a_ref = a.borrow();
+                let b_ref = b.borrow();
+                let mut combined = Vec::with_capacity(a_ref.len() + b_ref.len());
+                combined.extend(a_ref.iter().cloned());
+                combined.extend(b_ref.iter().cloned());
                 Ok(Value::new_list(combined))
             }
             (Value::Tuple(a), Value::Tuple(b)) => {

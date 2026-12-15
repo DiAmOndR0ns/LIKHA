@@ -1,0 +1,70 @@
+# Likha Performance Benchmark
+# Compare execution engines from CMD:
+#   likha run examples\benchmark.src
+#   likha run --vm examples\benchmark.src
+#   likha run --vm --release examples\benchmark.src
+
+fn bench(label, work):
+    let t0 = time_ms()
+    let result = work()
+    let elapsed = time_ms() - t0
+    print(label + ": " + str(result) + " (" + str(elapsed) + " ms)")
+
+# 1. Tight numeric loop (100,000 iterations)
+fn sum_loop():
+    let total = 0
+    let i = 1
+    while i <= 100000:
+        total += i
+        i += 1
+    return total
+
+# 2. Recursive Fibonacci (function call & numeric dispatch)
+fn fib(n):
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+# 3. String concatenation loop (tests in-place String buffer reuse)
+fn build_string():
+    let s = ""
+    let i = 0
+    while i < 20000:
+        s += "ab"
+        i += 1
+    return len(s)
+
+# 4. Closure creation in a loop (tests zero-copy Rc<FunctionChunk>)
+fn closure_loop():
+    let acc = 0
+    let i = 0
+    while i < 25000:
+        let f = fn(x): x + i
+        acc += f(1)
+        i += 1
+    return acc
+
+# 5. OOP method dispatch loop
+class Accumulator:
+    fn init(self):
+        self.value = 0
+
+    fn add(self, n):
+        self.value += n
+
+fn oop_loop():
+    let a = Accumulator()
+    let i = 0
+    while i < 20000:
+        a.add(i)
+        i += 1
+    return a.value
+
+print("=== Likha Benchmark Suite ===")
+let total_start = time_ms()
+bench("1. Tight sum loop (100k)", sum_loop)
+bench("2. Recursive fib(26)    ", fn(): fib(26))
+bench("3. String concat (20k)  ", build_string)
+bench("4. Closure loop (25k)   ", closure_loop)
+bench("5. OOP method loop (20k)", oop_loop)
+print("Total time: " + str(time_ms() - total_start) + " ms")

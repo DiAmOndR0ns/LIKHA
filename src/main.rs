@@ -1,4 +1,9 @@
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 use std::{env, fs, process};
 
 use likha::target::{EmitKind, Target};
@@ -8,6 +13,90 @@ use likha::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct CliLoader {
+    running: Arc<AtomicBool>,
+    message: Arc<Mutex<String>>,
+    started: Instant,
+    interactive: bool,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl CliLoader {
+    fn start(initial_message: impl Into<String>) -> Self {
+        let interactive = io::stderr().is_terminal();
+        let running = Arc::new(AtomicBool::new(interactive));
+        let message = Arc::new(Mutex::new(initial_message.into()));
+        let started = Instant::now();
+
+        let handle = if interactive {
+            let flag = Arc::clone(&running);
+            let msg = Arc::clone(&message);
+            Some(thread::spawn(move || {
+                const FRAMES: [&str; 6] =
+                    ["[=   ]", "[==  ]", "[=== ]", "[ ===]", "[  ==]", "[   =]"];
+                let mut idx = 0usize;
+                let mut last_len = 0usize;
+                let mut stderr = io::stderr();
+                while flag.load(Ordering::Relaxed) {
+                    let text = msg.lock().map(|m| m.clone()).unwrap_or_default();
+                    let line = format!("{} {}", FRAMES[idx % FRAMES.len()], text);
+                    let pad = last_len.saturating_sub(line.len());
+                    let _ = write!(stderr, "\r{}{}", line, " ".repeat(pad));
+                    let _ = stderr.flush();
+                    last_len = line.len();
+                    idx += 1;
+                    thread::sleep(Duration::from_millis(70));
+                }
+                if last_len > 0 {
+                    let _ = write!(stderr, "\r{}\r", " ".repeat(last_len));
+                    let _ = stderr.flush();
+                }
+            }))
+        } else {
+            None
+        };
+
+        Self {
+            running,
+            message,
+            started,
+            interactive,
+            handle,
+        }
+    }
+
+    fn set_message(&self, new_message: impl Into<String>) {
+        if let Ok(mut guard) = self.message.lock() {
+            *guard = new_message.into();
+        }
+    }
+
+    fn finish_with_min_duration(&mut self, min_ms: u64) -> Duration {
+        let elapsed = self.started.elapsed();
+        if self.interactive {
+            let min_dur = Duration::from_millis(min_ms);
+            if elapsed < min_dur {
+                thread::sleep(min_dur - elapsed);
+            }
+        }
+        self.stop();
+        elapsed
+    }
+
+    fn stop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CliLoader {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 fn read_source(path: &str) -> String {
     match fs::read_to_string(path) {
@@ -69,9 +158,34 @@ fn load_program_or_exit(path: &str) -> (String, ast::Program) {
 }
 
 fn check_file(path: &str) {
-    let (source, program) = load_program_or_exit(path);
-    sema_or_exit(&program, &source, path);
-    println!("OK: '{}' passed syntax and semantic checks.", path);
+    let mut progress = CliLoader::start(format!("Checking '{}' (parsing & resolving imports)...", path));
+    let (source, program) = match loader::load_file_with_imports(Path::new(path)) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            progress.stop();
+            eprintln!("{}", error);
+            process::exit(1);
+        }
+    };
+
+    progress.set_message(format!("Checking '{}' (semantic analysis)...", path));
+    if let Err(errors) = sema::SemanticAnalyzer::new().analyze(&program) {
+        progress.stop();
+        for error in &errors {
+            eprintln!(
+                "{}",
+                diagnostic::format_semantic_error(&source, Some(path), error)
+            );
+        }
+        process::exit(1);
+    }
+
+    let elapsed = progress.finish_with_min_duration(350);
+    println!(
+        "OK: '{}' passed syntax and semantic checks ({:.1} ms).",
+        path,
+        elapsed.as_secs_f64() * 1000.0
+    );
 }
 
 fn run_lbc_file(path: &str) {
@@ -232,10 +346,28 @@ fn build_command(args: &[&str]) {
         EmitKind::Exe | EmitKind::LlvmIr | EmitKind::LlvmExe => Target::host(),
     });
 
-    let (source, program) = load_program_or_exit(path);
-    sema_or_exit(&program, &source, path);
+    let mut progress = CliLoader::start(format!("Building '{}' (parsing & checking)...", path));
+    let (source, program) = match loader::load_file_with_imports(Path::new(path)) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            progress.stop();
+            eprintln!("{}", error);
+            process::exit(1);
+        }
+    };
+    if let Err(errors) = sema::SemanticAnalyzer::new().analyze(&program) {
+        progress.stop();
+        for error in &errors {
+            eprintln!(
+                "{}",
+                diagnostic::format_semantic_error(&source, Some(path), error)
+            );
+        }
+        process::exit(1);
+    }
 
     let out_file = output_path.unwrap_or_else(|| default_output_path(path, emit, resolved_target));
+    progress.set_message(format!("Building '{}'...", out_file.display()));
 
     match emit {
         EmitKind::Lbc => {
@@ -244,6 +376,7 @@ fn build_command(args: &[&str]) {
             {
                 Ok(module) => module,
                 Err(error) => {
+                    progress.stop();
                     eprintln!(
                         "{}",
                         diagnostic::format_compile_error(&source, Some(path), &error)
@@ -253,20 +386,24 @@ fn build_command(args: &[&str]) {
             };
             let encoded = module.encode();
             if let Err(error) = fs::write(&out_file, &encoded) {
+                progress.stop();
                 eprintln!("Could not write '{}': {}", out_file.display(), error);
                 process::exit(1);
             }
+            let elapsed = progress.finish_with_min_duration(300);
             println!(
-                "Built '{}' ({} bytes, {} mode, target {}).",
+                "Built '{}' ({} bytes, {} mode, target {}, {:.1} ms).",
                 out_file.display(),
                 encoded.len(),
                 if optimize { "release" } else { "debug" },
-                resolved_target
+                resolved_target,
+                elapsed.as_secs_f64() * 1000.0
             );
         }
         EmitKind::Exe => {
             let host = Target::host();
             if resolved_target != Target::LbcVm && resolved_target != host {
+                progress.stop();
                 eprintln!(
                     "Standalone '--emit exe' currently builds for the host target ({}).\nFor cross-target output ({}), use '--emit ll --target {}' or build on a {} runner.",
                     host, resolved_target, resolved_target, resolved_target
@@ -278,6 +415,7 @@ fn build_command(args: &[&str]) {
             {
                 Ok(module) => module,
                 Err(error) => {
+                    progress.stop();
                     eprintln!(
                         "{}",
                         diagnostic::format_compile_error(&source, Some(path), &error)
@@ -288,19 +426,25 @@ fn build_command(args: &[&str]) {
             let host_exe = match env::current_exe() {
                 Ok(exe) => exe,
                 Err(error) => {
+                    progress.stop();
                     eprintln!("Could not locate Likha runtime executable: {}", error);
                     process::exit(1);
                 }
             };
             match native::build_standalone_executable(&host_exe, &module, &out_file) {
-                Ok(size) => println!(
-                    "Built standalone native executable '{}' ({} bytes, {} mode, target {}).",
-                    out_file.display(),
-                    size,
-                    if optimize { "release" } else { "debug" },
-                    host
-                ),
+                Ok(size) => {
+                    let elapsed = progress.finish_with_min_duration(300);
+                    println!(
+                        "Built standalone native executable '{}' ({} bytes, {} mode, target {}, {:.1} ms).",
+                        out_file.display(),
+                        size,
+                        if optimize { "release" } else { "debug" },
+                        host,
+                        elapsed.as_secs_f64() * 1000.0
+                    );
+                }
                 Err(error) => {
+                    progress.stop();
                     eprintln!("{}", error);
                     process::exit(1);
                 }
@@ -311,6 +455,7 @@ fn build_command(args: &[&str]) {
             {
                 Ok(ir) => ir,
                 Err(error) => {
+                    progress.stop();
                     eprintln!(
                         "{}",
                         diagnostic::format_llvm_error(&source, Some(path), &error)
@@ -319,14 +464,17 @@ fn build_command(args: &[&str]) {
                 }
             };
             if let Err(error) = fs::write(&out_file, &ir) {
+                progress.stop();
                 eprintln!("Could not write '{}': {}", out_file.display(), error);
                 process::exit(1);
             }
+            let elapsed = progress.finish_with_min_duration(300);
             println!(
-                "Emitted LLVM IR '{}' ({} bytes, target {}).",
+                "Emitted LLVM IR '{}' ({} bytes, target {}, {:.1} ms).",
                 out_file.display(),
                 ir.len(),
-                resolved_target
+                resolved_target,
+                elapsed.as_secs_f64() * 1000.0
             );
         }
         EmitKind::LlvmExe => {
@@ -334,6 +482,7 @@ fn build_command(args: &[&str]) {
             {
                 Ok(ir) => ir,
                 Err(error) => {
+                    progress.stop();
                     eprintln!(
                         "{}",
                         diagnostic::format_llvm_error(&source, Some(path), &error)
@@ -344,19 +493,23 @@ fn build_command(args: &[&str]) {
             let mut ll_path = out_file.clone();
             ll_path.set_extension("ll");
             if let Err(error) = fs::write(&ll_path, &ir) {
+                progress.stop();
                 eprintln!("Could not write '{}': {}", ll_path.display(), error);
                 process::exit(1);
             }
             if let Err(error) =
                 llvm_ir::compile_ll_with_clang(&ll_path, &out_file, resolved_target, optimize)
             {
+                progress.stop();
                 eprintln!("{}", error);
                 process::exit(1);
             }
+            let elapsed = progress.finish_with_min_duration(300);
             println!(
-                "Compiled LLVM native executable '{}' (via clang, target {}).",
+                "Compiled LLVM native executable '{}' (via clang, target {}, {:.1} ms).",
                 out_file.display(),
-                resolved_target
+                resolved_target,
+                elapsed.as_secs_f64() * 1000.0
             );
         }
     }
