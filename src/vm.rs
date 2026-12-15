@@ -1059,15 +1059,31 @@ impl<W: Write> Vm<W> {
                 full_args.push(nbm.receiver.clone());
                 full_args.extend(self.stack.drain(callee_idx + 1..));
                 self.stack.pop(); // pop callee
-                let res = runtime::call_builtin(
-                    nbm.builtin,
-                    full_args,
-                    &mut *self.input,
-                    &mut self.output,
-                    line,
-                    column,
-                )?;
-                self.stack.push(res);
+                if nbm.builtin == Builtin::HttpServerStart {
+                    let (server, addr, max_requests) =
+                        runtime::parse_http_server_start_args(&full_args, line, column)?;
+                    http::serve_server(
+                        &server,
+                        &addr,
+                        max_requests,
+                        |handler, req_val| {
+                            self.invoke_value_sync(handler, vec![req_val], line, column)
+                        },
+                        line,
+                        column,
+                    )?;
+                    self.stack.push(Value::Null);
+                } else {
+                    let res = runtime::call_builtin(
+                        nbm.builtin,
+                        full_args,
+                        &mut *self.input,
+                        &mut self.output,
+                        line,
+                        column,
+                    )?;
+                    self.stack.push(res);
+                }
             }
             Value::Class(class) => {
                 let inst = Rc::new(InstanceValue::new(Rc::clone(&class)));

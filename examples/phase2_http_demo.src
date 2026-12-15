@@ -1,0 +1,78 @@
+# Likha Backend Roadmap — Phase 2: HTTP Backend Development Demo
+# Run with:
+#   likha run examples\phase2_http_demo.src
+#   likha run --vm --release examples\phase2_http_demo.src
+# Then test with curl or open http://127.0.0.1:8080 in your browser!
+
+import http
+
+let app = http.create_server()
+app.enable_cors("*")
+
+let notes = [
+    {"id": 1, "text": "Hello from Likha Phase 2 HTTP router!"},
+]
+let next_id = 2
+
+fn list_notes(req):
+    return http.json(200, {"notes": notes, "count": len(notes)})
+
+fn get_note(req):
+    let target_id = num(req["params"]["id"])
+    for item in notes:
+        if item["id"] == target_id:
+            return http.json(200, item)
+    return http.json(404, {"error": "Note not found", "id": target_id})
+
+fn create_note(req):
+    let data = req["json"]
+    if data == null or !("text" in data):
+        return http.json(400, {"error": "JSON body must include 'text'."})
+    let item = {"id": next_id, "text": data["text"]}
+    next_id += 1
+    push(notes, item)
+    return http.json(201, item)
+
+fn update_note(req):
+    let target_id = num(req["params"]["id"])
+    let data = req["json"]
+    if data == null or !("text" in data):
+        return http.json(400, {"error": "JSON body must include 'text'."})
+    for item in notes:
+        if item["id"] == target_id:
+            item["text"] = data["text"]
+            return http.json(200, item)
+    return http.json(404, {"error": "Note not found"})
+
+fn delete_note(req):
+    let target_id = num(req["params"]["id"])
+    let kept = []
+    let found = false
+    for item in notes:
+        if item["id"] == target_id:
+            found = true
+        else:
+            push(kept, item)
+    if !found:
+        return http.json(404, {"error": "Note not found"})
+    notes = kept
+    return http.json(200, {"deleted": target_id})
+
+app.get("/", fn(req): "Welcome to Likha HTTP Backend!")
+app.get("/health", fn(req): {"status": "ok", "routes": len(app.routes())})
+app.get("/notes", list_notes)
+app.get("/notes/:id", get_note)
+app.post("/notes", create_note)
+app.put("/notes/:id", update_note)
+app.patch("/notes/:id", update_note)
+app.delete("/notes/:id", delete_note)
+
+let port = env_get("PORT")
+if port == null:
+    port = 8080
+else:
+    port = num(port)
+
+print("Likha HTTP server listening on http://127.0.0.1:" + str(port))
+print("Registered routes: " + str(app.routes()))
+app.start(port)

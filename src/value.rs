@@ -7,6 +7,7 @@ use crate::ast::Stmt;
 use crate::bytecode::FunctionChunk;
 use crate::database::DatabaseHandle;
 use crate::environment::EnvRef;
+use crate::http::HttpServerHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
@@ -62,6 +63,21 @@ pub enum Builtin {
     DbClose,
     DbIsOpen,
     DbLastInsertId,
+    HttpCreateServer,
+    HttpJson,
+    HttpText,
+    HttpHtml,
+    HttpResponse,
+    HttpServerGet,
+    HttpServerPost,
+    HttpServerPut,
+    HttpServerPatch,
+    HttpServerDelete,
+    HttpServerRoute,
+    HttpServerNotFound,
+    HttpServerEnableCors,
+    HttpServerRoutes,
+    HttpServerStart,
 }
 
 impl Builtin {
@@ -119,6 +135,21 @@ impl Builtin {
             Builtin::DbClose => "db.close",
             Builtin::DbIsOpen => "db.is_open",
             Builtin::DbLastInsertId => "db.last_insert_id",
+            Builtin::HttpCreateServer => "http.create_server",
+            Builtin::HttpJson => "http.json",
+            Builtin::HttpText => "http.text",
+            Builtin::HttpHtml => "http.html",
+            Builtin::HttpResponse => "http.response",
+            Builtin::HttpServerGet => "server.get",
+            Builtin::HttpServerPost => "server.post",
+            Builtin::HttpServerPut => "server.put",
+            Builtin::HttpServerPatch => "server.patch",
+            Builtin::HttpServerDelete => "server.delete",
+            Builtin::HttpServerRoute => "server.route",
+            Builtin::HttpServerNotFound => "server.not_found",
+            Builtin::HttpServerEnableCors => "server.enable_cors",
+            Builtin::HttpServerRoutes => "server.routes",
+            Builtin::HttpServerStart => "server.start",
         }
     }
 
@@ -366,6 +397,7 @@ pub enum Value {
     NativeBoundMethod(Rc<NativeBoundMethodValue>),
     Module(Rc<ModuleValue>),
     Database(Rc<DatabaseHandle>),
+    HttpServer(Rc<HttpServerHandle>),
     Builtin(Builtin),
 }
 
@@ -398,6 +430,7 @@ impl PartialEq for Value {
             (Value::NativeBoundMethod(a), Value::NativeBoundMethod(b)) => Rc::ptr_eq(a, b),
             (Value::Module(a), Value::Module(b)) => Rc::ptr_eq(a, b),
             (Value::Database(a), Value::Database(b)) => Rc::ptr_eq(a, b),
+            (Value::HttpServer(a), Value::HttpServer(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }
@@ -449,6 +482,10 @@ impl Value {
         Value::Database(Rc::new(handle))
     }
 
+    pub fn new_http_server(handle: HttpServerHandle) -> Self {
+        Value::HttpServer(Rc::new(handle))
+    }
+
     pub fn new_native_bound_method(receiver: Value, builtin: Builtin, name: impl Into<String>) -> Self {
         Value::NativeBoundMethod(Rc::new(NativeBoundMethodValue {
             receiver,
@@ -472,6 +509,7 @@ impl Value {
             Value::BoundMethod(_) | Value::NativeBoundMethod(_) => "BoundMethod",
             Value::Module(_) => "Module",
             Value::Database(_) => "Database",
+            Value::HttpServer(_) => "HttpServer",
             Value::Builtin(_) => "Builtin",
         }
     }
@@ -493,6 +531,7 @@ impl Value {
             | Value::BoundMethod(_)
             | Value::NativeBoundMethod(_)
             | Value::Module(_)
+            | Value::HttpServer(_)
             | Value::Builtin(_) => true,
         }
     }
@@ -554,6 +593,9 @@ impl fmt::Display for Value {
             Value::Database(db) => {
                 let state = if db.is_open() { "open" } else { "closed" };
                 write!(f, "<database sqlite:{} ({})>", db.path, state)
+            }
+            Value::HttpServer(server) => {
+                write!(f, "<http.Server ({} route(s))>", server.route_count())
             }
             Value::Builtin(builtin) => write!(f, "<builtin {}>", builtin.name()),
         }

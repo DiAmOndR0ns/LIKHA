@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::database::DatabaseHandle;
+use crate::http::HttpServerHandle;
 use crate::interpreter::RuntimeError;
 use crate::json;
 use crate::value::{Builtin, ClassValue, Value};
@@ -395,6 +396,63 @@ pub fn get_property(
                 column,
             }),
         },
+        Value::HttpServer(server) => match name {
+            "get" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerGet,
+                "server.get",
+            )),
+            "post" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerPost,
+                "server.post",
+            )),
+            "put" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerPut,
+                "server.put",
+            )),
+            "patch" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerPatch,
+                "server.patch",
+            )),
+            "delete" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerDelete,
+                "server.delete",
+            )),
+            "route" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerRoute,
+                "server.route",
+            )),
+            "not_found" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerNotFound,
+                "server.not_found",
+            )),
+            "enable_cors" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerEnableCors,
+                "server.enable_cors",
+            )),
+            "routes" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerRoutes,
+                "server.routes",
+            )),
+            "start" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerStart,
+                "server.start",
+            )),
+            _ => Err(RuntimeError {
+                message: format!("HttpServer has no property '{}'.", name),
+                line,
+                column,
+            }),
+        },
         other => Err(RuntimeError {
             message: format!(
                 "Cannot access property '{}' on value of type {}.",
@@ -437,6 +495,11 @@ pub fn set_property(
                 "Cannot assign property '{}' on Database connection.",
                 name
             ),
+            line,
+            column,
+        }),
+        Value::HttpServer(_) => Err(RuntimeError {
+            message: format!("Cannot assign property '{}' on HttpServer.", name),
             line,
             column,
         }),
@@ -1295,6 +1358,21 @@ pub fn call_builtin<W: Write>(
                     exports.insert("connect".to_string(), Value::Builtin(Builtin::DbConnect));
                     Ok(Value::new_module("database".to_string(), exports))
                 }
+                "http" => {
+                    let mut exports = HashMap::new();
+                    exports.insert(
+                        "create_server".to_string(),
+                        Value::Builtin(Builtin::HttpCreateServer),
+                    );
+                    exports.insert("json".to_string(), Value::Builtin(Builtin::HttpJson));
+                    exports.insert("text".to_string(), Value::Builtin(Builtin::HttpText));
+                    exports.insert("html".to_string(), Value::Builtin(Builtin::HttpHtml));
+                    exports.insert(
+                        "response".to_string(),
+                        Value::Builtin(Builtin::HttpResponse),
+                    );
+                    Ok(Value::new_module("http".to_string(), exports))
+                }
                 other => Err(err(format!("Unknown native module '{}'.", other))),
             }
         }
@@ -1357,7 +1435,378 @@ pub fn call_builtin<W: Write>(
             let db = extract_db_receiver_only(&args, "last_insert_id", line, column)?;
             Ok(Value::Number(db.last_insert_id(line, column)?))
         }
+        Builtin::HttpCreateServer => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "http.create_server() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            Ok(Value::new_http_server(HttpServerHandle::new()))
+        }
+        Builtin::HttpJson => build_http_helper_response(
+            &args,
+            "http.json",
+            "application/json; charset=utf-8",
+            true,
+            line,
+            column,
+        ),
+        Builtin::HttpText => build_http_helper_response(
+            &args,
+            "http.text",
+            "text/plain; charset=utf-8",
+            false,
+            line,
+            column,
+        ),
+        Builtin::HttpHtml => build_http_helper_response(
+            &args,
+            "http.html",
+            "text/html; charset=utf-8",
+            false,
+            line,
+            column,
+        ),
+        Builtin::HttpResponse => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "http.response() expects 2 or 3 arguments (status, body[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let status = expect_http_status(&args[0], "http.response", line, column)?;
+            let body = args[1].to_string();
+            let headers = if args.len() == 3 {
+                extract_headers_dict(&args[2], "http.response", line, column)?
+            } else {
+                Vec::new()
+            };
+            Ok(Value::new_dict(vec![
+                ("status".to_string(), Value::Number(status as f64)),
+                ("headers".to_string(), Value::new_dict(headers)),
+                ("body".to_string(), Value::String(body)),
+            ]))
+        }
+        Builtin::HttpServerGet => register_server_method_route(&args, "GET", "get", line, column),
+        Builtin::HttpServerPost => {
+            register_server_method_route(&args, "POST", "post", line, column)
+        }
+        Builtin::HttpServerPut => register_server_method_route(&args, "PUT", "put", line, column),
+        Builtin::HttpServerPatch => {
+            register_server_method_route(&args, "PATCH", "patch", line, column)
+        }
+        Builtin::HttpServerDelete => {
+            register_server_method_route(&args, "DELETE", "delete", line, column)
+        }
+        Builtin::HttpServerRoute => {
+            if args.len() != 4 {
+                return Err(err(format!(
+                    "server.route() expects 3 arguments (method, pattern, handler), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "route", line, column)?;
+            let method = match &args[1] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(err(format!(
+                        "server.route() expects a String method, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let pattern = match &args[2] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(err(format!(
+                        "server.route() expects a String path pattern, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            ensure_callable(&args[3], "server.route", line, column)?;
+            server.add_route(method, pattern, args[3].clone(), line, column)?;
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerNotFound => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.not_found() expects 1 argument (handler), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "not_found", line, column)?;
+            ensure_callable(&args[1], "server.not_found", line, column)?;
+            server.set_not_found(args[1].clone());
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerEnableCors => {
+            if args.len() < 1 || args.len() > 2 {
+                return Err(err(format!(
+                    "server.enable_cors() expects 0 or 1 argument ([origin]), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "enable_cors", line, column)?;
+            let origin = if args.len() == 2 {
+                match &args[1] {
+                    Value::String(s) => s.clone(),
+                    other => {
+                        return Err(err(format!(
+                            "server.enable_cors() expects a String origin, found {}.",
+                            other.type_name()
+                        )))
+                    }
+                }
+            } else {
+                "*".to_string()
+            };
+            server.enable_cors(origin);
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerRoutes => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "server.routes() expects 0 arguments, got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "routes", line, column)?;
+            Ok(server.list_routes())
+        }
+        Builtin::HttpServerStart => Err(err(
+            "server.start() must be invoked through the Likha interpreter or VM.".to_string(),
+        )),
     }
+}
+
+pub fn parse_http_server_start_args(
+    args: &[Value],
+    line: usize,
+    column: usize,
+) -> Result<(Rc<HttpServerHandle>, String, Option<usize>), RuntimeError> {
+    let err = |message: String| RuntimeError {
+        message,
+        line,
+        column,
+    };
+    if args.len() < 2 || args.len() > 3 {
+        return Err(err(format!(
+            "server.start() expects 1 or 2 arguments (port_or_addr[, max_requests]), got {}.",
+            args.len().saturating_sub(1)
+        )));
+    }
+    let server = extract_http_server_receiver(&args[0], "start", line, column)?;
+    let addr = match &args[1] {
+        Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= 65535.0 => {
+            format!("127.0.0.1:{}", *n as u16)
+        }
+        Value::String(s) => {
+            if s.contains(':') {
+                s.clone()
+            } else {
+                format!("127.0.0.1:{}", s)
+            }
+        }
+        other => {
+            return Err(err(format!(
+                "server.start() expects a port Number (0-65535) or String address (e.g. \"127.0.0.1:8080\"), found {}.",
+                other.type_name()
+            )))
+        }
+    };
+    let max_requests = if args.len() == 3 {
+        let n = expect_int(&args[2], "server.start", line, column)?;
+        if n < 1 {
+            return Err(err("server.start() max_requests must be >= 1.".to_string()));
+        }
+        Some(n as usize)
+    } else {
+        None
+    };
+    Ok((server, addr, max_requests))
+}
+
+fn extract_http_server_receiver(
+    val: &Value,
+    method_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Rc<HttpServerHandle>, RuntimeError> {
+    match val {
+        Value::HttpServer(server) => Ok(Rc::clone(server)),
+        other => Err(RuntimeError {
+            message: format!(
+                "server.{}() requires an HttpServer receiver, found {}.",
+                method_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+fn ensure_callable(
+    val: &Value,
+    fn_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<(), RuntimeError> {
+    match val {
+        Value::Function(_)
+        | Value::Closure(_)
+        | Value::BoundMethod(_)
+        | Value::NativeBoundMethod(_)
+        | Value::Builtin(_) => Ok(()),
+        other => Err(RuntimeError {
+            message: format!(
+                "{}() expects a callable handler function, found {}.",
+                fn_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+fn register_server_method_route(
+    args: &[Value],
+    http_method: &str,
+    method_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    if args.len() != 3 {
+        return Err(RuntimeError {
+            message: format!(
+                "server.{}() expects 2 arguments (pattern, handler), got {}.",
+                method_name,
+                args.len().saturating_sub(1)
+            ),
+            line,
+            column,
+        });
+    }
+    let server = extract_http_server_receiver(&args[0], method_name, line, column)?;
+    let pattern = match &args[1] {
+        Value::String(s) => s.as_str(),
+        other => {
+            return Err(RuntimeError {
+                message: format!(
+                    "server.{}() expects a String path pattern, found {}.",
+                    method_name,
+                    other.type_name()
+                ),
+                line,
+                column,
+            })
+        }
+    };
+    ensure_callable(&args[2], &format!("server.{}", method_name), line, column)?;
+    server.add_route(http_method, pattern, args[2].clone(), line, column)?;
+    Ok(Value::HttpServer(server))
+}
+
+fn expect_http_status(
+    val: &Value,
+    fn_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<u16, RuntimeError> {
+    let code = expect_int(val, fn_name, line, column)?;
+    if !(100..=599).contains(&code) {
+        return Err(RuntimeError {
+            message: format!(
+                "{}() status code must be between 100 and 599, got {}.",
+                fn_name, code
+            ),
+            line,
+            column,
+        });
+    }
+    Ok(code as u16)
+}
+
+fn extract_headers_dict(
+    val: &Value,
+    fn_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Vec<(String, Value)>, RuntimeError> {
+    match val {
+        Value::Dict(d) => Ok(d.borrow().clone()),
+        other => Err(RuntimeError {
+            message: format!(
+                "{}() expects a Dict for headers, found {}.",
+                fn_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+fn build_http_helper_response(
+    args: &[Value],
+    fn_name: &str,
+    content_type: &str,
+    as_json: bool,
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() || args.len() > 3 {
+        return Err(RuntimeError {
+            message: format!(
+                "{}() expects 1 to 3 arguments ([status, ]body[, headers]), got {}.",
+                fn_name,
+                args.len()
+            ),
+            line,
+            column,
+        });
+    }
+    let (status, body_val, extra_headers) = if args.len() == 1 {
+        (200u16, &args[0], Vec::new())
+    } else {
+        let st = expect_http_status(&args[0], fn_name, line, column)?;
+        let hdrs = if args.len() == 3 {
+            extract_headers_dict(&args[2], fn_name, line, column)?
+        } else {
+            Vec::new()
+        };
+        (st, &args[1], hdrs)
+    };
+
+    let body_str = if as_json {
+        json::stringify(body_val).map_err(|msg| RuntimeError {
+            message: format!("{}() JSON serialization failed: {}", fn_name, msg),
+            line,
+            column,
+        })?
+    } else {
+        body_val.to_string()
+    };
+
+    let mut headers = extra_headers;
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        headers.push((
+            "Content-Type".to_string(),
+            Value::String(content_type.to_string()),
+        ));
+    }
+
+    Ok(Value::new_dict(vec![
+        ("status".to_string(), Value::Number(status as f64)),
+        ("headers".to_string(), Value::new_dict(headers)),
+        ("body".to_string(), Value::String(body_str)),
+    ]))
 }
 
 fn extract_db_receiver_only(

@@ -580,7 +580,9 @@ impl Default for SemanticAnalyzer {
 
 fn builtin_arity(builtin: Builtin) -> Arity {
     match builtin {
-        Builtin::Args | Builtin::Cwd | Builtin::TimeMs => Arity::Exact(0),
+        Builtin::Args | Builtin::Cwd | Builtin::TimeMs | Builtin::HttpCreateServer => {
+            Arity::Exact(0)
+        }
         Builtin::Len
         | Builtin::Str
         | Builtin::Num
@@ -613,20 +615,33 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::DbRollback
         | Builtin::DbClose
         | Builtin::DbIsOpen
-        | Builtin::DbLastInsertId => Arity::Exact(1),
+        | Builtin::DbLastInsertId
+        | Builtin::HttpServerRoutes => Arity::Exact(1),
         Builtin::Push
         | Builtin::Remove
         | Builtin::Split
         | Builtin::Join
         | Builtin::WriteFile
-        | Builtin::IsInstance => Arity::Exact(2),
-        Builtin::Replace => Arity::Exact(3),
+        | Builtin::IsInstance
+        | Builtin::HttpServerNotFound => Arity::Exact(2),
+        Builtin::Replace
+        | Builtin::HttpServerGet
+        | Builtin::HttpServerPost
+        | Builtin::HttpServerPut
+        | Builtin::HttpServerPatch
+        | Builtin::HttpServerDelete => Arity::Exact(3),
+        Builtin::HttpServerRoute => Arity::Exact(4),
+        Builtin::HttpServerEnableCors => Arity::Range(1, 2),
         Builtin::Slice
         | Builtin::HttpServe
         | Builtin::DbExecute
         | Builtin::DbQuery
-        | Builtin::DbQueryOne => Arity::Range(2, 3),
-        Builtin::Range => Arity::Range(1, 3),
+        | Builtin::DbQueryOne
+        | Builtin::HttpResponse
+        | Builtin::HttpServerStart => Arity::Range(2, 3),
+        Builtin::Range | Builtin::HttpJson | Builtin::HttpText | Builtin::HttpHtml => {
+            Arity::Range(1, 3)
+        }
         Builtin::Input => Arity::Range(0, 1),
         Builtin::Min | Builtin::Max => Arity::AtLeast(1),
     }

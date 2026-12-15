@@ -737,6 +737,19 @@ impl<W: Write> Interpreter<W> {
                 let mut full_args = Vec::with_capacity(arg_values.len() + 1);
                 full_args.push(nbm.receiver.clone());
                 full_args.extend(arg_values);
+                if nbm.builtin == Builtin::HttpServerStart {
+                    let (server, addr, max_requests) =
+                        runtime::parse_http_server_start_args(&full_args, line, column)?;
+                    http::serve_server(
+                        &server,
+                        &addr,
+                        max_requests,
+                        |handler, req_val| self.invoke_value(handler, vec![req_val], line, column),
+                        line,
+                        column,
+                    )?;
+                    return Ok(Value::Null);
+                }
                 runtime::call_builtin(
                     nbm.builtin,
                     full_args,
