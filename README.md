@@ -2,7 +2,9 @@
 
 **Write once. Build anywhere.**
 
-Likha (*from the Filipino word for creation*) is a Python-inspired, dynamically typed general-purpose programming language implemented in Rust.
+A programming language born from curiosity, built through experimentation, and shaped by the desire to create.
+
+Core philosophy: Explore what's possible. Build useful things. Keep creating.
 
 ## Requirements
 
