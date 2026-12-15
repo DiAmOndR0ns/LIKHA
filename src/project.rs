@@ -152,6 +152,7 @@ pub fn init_project(target_dir: &Path, explicit_name: Option<&str>) -> Result<In
     let files: Vec<(&str, String)> = vec![
         ("likha.toml", template_manifest(&project_name, &db_filename)),
         (".gitignore", template_gitignore()),
+        ("Dockerfile", template_dockerfile(&project_name, &db_filename)),
         ("data/.gitkeep", String::new()),
         (
             "config/database.src",
@@ -215,6 +216,38 @@ data/*.db-wal
 data/*.db-shm
 "
     .to_string()
+}
+
+fn template_dockerfile(project_name: &str, db_file: &str) -> String {
+    format!(
+        r#"# Deploy {project_name} anywhere (Docker / Railway / Render / Fly.io)
+# Build: docker build -t {project_name} .
+# Run:   docker run -p 8080:8080 -v {project_name}_data:/app/data {project_name}
+
+FROM debian:bookworm-slim AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/install.sh | sh
+
+WORKDIR /app
+COPY . .
+RUN /root/.likha/bin/likha build --emit exe --release -o /app/{project_name}
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /app/{project_name} /app/{project_name}
+COPY --from=builder /app/public /app/public
+RUN mkdir -p /app/data
+
+ENV LIKHA_ADDR="0.0.0.0:8080"
+ENV LIKHA_DB_URI="sqlite://data/{db_file}"
+EXPOSE 8080
+
+CMD ["/app/{project_name}"]
+"#,
+        project_name = project_name,
+        db_file = db_file
+    )
 }
 
 fn template_config_database(db_file: &str) -> String {

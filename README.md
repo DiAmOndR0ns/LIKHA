@@ -123,3 +123,37 @@ LANGUAGE_SPEC.md
 ```
 
 See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) for the language specification and [ARCHITECTURE.md](ARCHITECTURE.md) for the cross-platform compiler & VM blueprint.
+
+## Install Likha SDK
+
+**Windows (PowerShell — from GitHub Releases):**
+```powershell
+irm https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/install.ps1 | iex
+```
+
+**Linux / macOS:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/install.sh | sh
+```
+
+**From source (with Cargo):**
+```bat
+cargo install --path .
+```
+
+## VS Code Extension (`.src` Syntax Highlighting & Snippets)
+
+Install locally on Windows:
+```bat
+xcopy /E /I /Y editors\vscode-likha "%USERPROFILE%\.vscode\extensions\likha-lang"
+```
+Reload VS Code (`Ctrl+Shift+P` → **Developer: Reload Window**) to get `.src` highlighting, triple-quoted SQL strings, auto-indentation, and backend snippets (`lhttp`, `ldb`, `lroute`, `lclass`, `ljwt`).
+
+## Deploy with Docker (Railway / Render / Fly.io)
+
+Build and run the standalone compiled Student Management API container:
+```bat
+docker build -t likha-student-api .
+docker run -p 8080:8080 -v likha_data:/app/data likha-student-api
+```
+Every project created with `likha init <name>` also includes a ready-to-deploy `Dockerfile`.

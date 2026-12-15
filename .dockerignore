@@ -1,0 +1,10 @@
+/target/
+/.git/
+*.lbc
+*.ll
+*.exe
+*.db
+*.db-wal
+*.db-shm
+examples/web_todo/todos.json
+editors/

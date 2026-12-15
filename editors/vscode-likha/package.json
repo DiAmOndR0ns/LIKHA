@@ -1,0 +1,42 @@
+{
+  "name": "likha-lang",
+  "displayName": "Likha Language",
+  "description": "Syntax highlighting, indentation rules, and backend snippets for the Likha programming language (.src).",
+  "version": "1.3.0",
+  "publisher": "likha-lang",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "likha",
+        "aliases": [
+          "Likha",
+          "likha"
+        ],
+        "extensions": [
+          ".src"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "likha",
+        "scopeName": "source.likha",
+        "path": "./syntaxes/likha.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "likha",
+        "path": "./snippets/likha.json"
+      }
+    ]
+  }
+}

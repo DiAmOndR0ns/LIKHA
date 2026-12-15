@@ -1,0 +1,79 @@
+{
+  "Likha HTTP Server": {
+    "prefix": "lhttp",
+    "body": [
+      "import http",
+      "",
+      "let app = http.create_server()",
+      "app.enable_cors(\"*\")",
+      "",
+      "app.get(\"/\", fn(req): http.json(200, {\"message\": \"Welcome to Likha!\"}))",
+      "",
+      "print(\"Server listening on http://127.0.0.1:${1:8080}\")",
+      "app.start(${1:8080})"
+    ],
+    "description": "Create a Likha HTTP server with CORS"
+  },
+  "Likha SQLite Database + Migration": {
+    "prefix": "ldb",
+    "body": [
+      "import database",
+      "",
+      "let db = database.connect(\"sqlite://${1:data/app.db}\")",
+      "db.migrate([",
+      "    {",
+      "        \"version\": 1,",
+      "        \"name\": \"${2:init_schema}\",",
+      "        \"sql\": \"\"\"",
+      "            CREATE TABLE IF NOT EXISTS ${3:items} (",
+      "                id INTEGER PRIMARY KEY AUTOINCREMENT,",
+      "                name TEXT NOT NULL",
+      "            );",
+      "        \"\"\",",
+      "    },",
+      "])"
+    ],
+    "description": "Connect to SQLite and run initial migration"
+  },
+  "Likha Route Handler": {
+    "prefix": "lroute",
+    "body": [
+      "fn ${1:handler}(req):",
+      "    $0",
+      "    return http.json(200, {\"ok\": true})",
+      "",
+      "app.${2|get,post,put,patch,delete|}(\"${3:/path}\", ${1:handler})"
+    ],
+    "description": "Define and register an HTTP route handler"
+  },
+  "Likha Class": {
+    "prefix": "lclass",
+    "body": [
+      "class ${1:ClassName}:",
+      "    fn init(self, ${2:value}):",
+      "        self.${2:value} = ${2:value}",
+      "",
+      "    fn ${3:method}(self):",
+      "        $0"
+    ],
+    "description": "Define a Likha class with init constructor"
+  },
+  "Likha JWT Auth Middleware": {
+    "prefix": "ljwt",
+    "body": [
+      "fn require_auth(req):",
+      "    if !(\"authorization\" in req[\"headers\"]):",
+      "        return http.json(401, {\"error\": \"Unauthorized\"})",
+      "    let auth = req[\"headers\"][\"authorization\"]",
+      "    if len(auth) <= 7 or slice(auth, 0, 7) != \"Bearer \":",
+      "        return http.json(401, {\"error\": \"Invalid Authorization header\"})",
+      "    let token = trim(slice(auth, 7, len(auth)))",
+      "    try:",
+      "        req[\"user\"] = crypto.jwt_verify(token, ${1:JWT_SECRET})",
+      "        return null",
+      "    catch err:",
+      "        return http.json(401, {\"error\": err})"
+    ],
+    "description": "JWT Bearer authentication middleware for app.use()"
+  }
+}

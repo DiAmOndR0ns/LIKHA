@@ -57,6 +57,7 @@ fn init_check_run_and_build_scaffolded_backend_project() {
     for rel in [
         "likha.toml",
         ".gitignore",
+        "Dockerfile",
         "data/.gitkeep",
         "config/database.src",
         "src/database.src",
