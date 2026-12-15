@@ -27,6 +27,12 @@ impl PartialEq for DatabaseHandle {
     }
 }
 
+impl Drop for DatabaseHandle {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl DatabaseHandle {
     /// Opens a SQLite connection from a URI or file path.
     /// Supported forms:
@@ -47,8 +53,12 @@ impl DatabaseHandle {
             column,
         })?;
 
-        // Enable foreign keys by default for relational integrity.
-        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        // Harden SQLite defaults: enforce foreign keys, set a 5s busy timeout to handle
+        // concurrent access gracefully, and enable WAL mode on file-backed databases.
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+        if normalized != ":memory:" {
+            let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+        }
 
         Ok(Self {
             path: normalized,
@@ -60,9 +70,42 @@ impl DatabaseHandle {
         self.conn.borrow().is_some()
     }
 
+    pub fn set_busy_timeout(
+        &self,
+        ms: u64,
+        line: usize,
+        column: usize,
+    ) -> Result<(), RuntimeError> {
+        let guard = self.conn.borrow();
+        let conn = require_open(&guard, line, column)?;
+        conn.execute_batch(&format!("PRAGMA busy_timeout = {};", ms))
+            .map_err(|err| RuntimeError {
+                message: format!("Database set_busy_timeout error: {}", err),
+                line,
+                column,
+            })
+    }
+
+    pub fn checkpoint(&self, line: usize, column: usize) -> Result<(), RuntimeError> {
+        let guard = self.conn.borrow();
+        let conn = require_open(&guard, line, column)?;
+        if self.path != ":memory:" {
+            conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+                .map_err(|err| RuntimeError {
+                    message: format!("Database checkpoint error: {}", err),
+                    line,
+                    column,
+                })?;
+        }
+        Ok(())
+    }
+
     pub fn close(&self) {
         let mut guard = self.conn.borrow_mut();
         if let Some(conn) = guard.take() {
+            if self.path != ":memory:" {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            }
             let _ = conn.close();
         }
     }
@@ -293,6 +336,18 @@ impl DatabaseHandle {
         }
 
         parsed.sort_by_key(|(v, _, _)| *v);
+        for pair in parsed.windows(2) {
+            if pair[0].0 == pair[1].0 {
+                return Err(RuntimeError {
+                    message: format!(
+                        "db.migrate() contains duplicate migration version {}.",
+                        pair[0].0
+                    ),
+                    line,
+                    column,
+                });
+            }
+        }
 
         let mut applied_now: Vec<Value> = Vec::new();
         for (version, name, sql) in parsed {
@@ -307,7 +362,7 @@ impl DatabaseHandle {
                 continue;
             }
 
-            conn.execute_batch("BEGIN TRANSACTION;")
+            conn.execute_batch("BEGIN IMMEDIATE;")
                 .map_err(|err| RuntimeError {
                     message: format!("Migration {} begin error: {}", version, err),
                     line,

@@ -1,12 +1,21 @@
 use std::cell::RefCell;
 use std::fmt;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::interpreter::RuntimeError;
 use crate::json;
 use crate::value::Value;
+
+pub const DEFAULT_MAX_BODY_BYTES: usize = 1_048_576; // 1 MiB
+pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
+pub const DEFAULT_MAX_CONCURRENT: usize = 64;
+const MAX_HEADER_COUNT: usize = 100;
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RouteSegment {
@@ -28,6 +37,11 @@ struct ServerState {
     after_middleware: Vec<Value>,
     not_found_handler: Option<Value>,
     cors_origin: Option<String>,
+    max_body_bytes: usize,
+    timeout_ms: u64,
+    max_concurrent: usize,
+    security_headers: bool,
+    stop_flag: Arc<AtomicBool>,
 }
 
 /// First-class Likha HTTP server object created via `http.create_server()`.
@@ -57,8 +71,37 @@ impl HttpServerHandle {
                 after_middleware: Vec::new(),
                 not_found_handler: None,
                 cors_origin: None,
+                max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+                timeout_ms: DEFAULT_TIMEOUT_MS,
+                max_concurrent: DEFAULT_MAX_CONCURRENT,
+                security_headers: false,
+                stop_flag: Arc::new(AtomicBool::new(false)),
             }),
         }
+    }
+
+    pub fn set_max_body_size(&self, bytes: usize) {
+        self.state.borrow_mut().max_body_bytes = bytes;
+    }
+
+    pub fn set_timeout_ms(&self, ms: u64) {
+        self.state.borrow_mut().timeout_ms = ms;
+    }
+
+    pub fn set_max_concurrent(&self, limit: usize) {
+        self.state.borrow_mut().max_concurrent = limit.max(1);
+    }
+
+    pub fn enable_security_headers(&self) {
+        self.state.borrow_mut().security_headers = true;
+    }
+
+    pub fn request_stop(&self) {
+        self.state.borrow().stop_flag.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset_stop(&self) {
+        self.state.borrow().stop_flag.store(false, Ordering::SeqCst);
     }
 
     pub fn add_route(
@@ -134,28 +177,67 @@ struct ParsedRequest {
     method: String,
     path: String,
     raw_path: String,
-    query: Vec<(String, Value)>,
-    headers: Vec<(String, Value)>,
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
     body: String,
 }
 
 impl ParsedRequest {
     fn into_likha_value(self, params: Vec<(String, Value)>) -> Value {
-        let parsed_json = parse_optional_json_body(&self.headers, &self.body);
+        let headers_val: Vec<(String, Value)> = self
+            .headers
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        let query_val: Vec<(String, Value)> = self
+            .query
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        let parsed_json = parse_optional_json_body(&headers_val, &self.body);
         Value::new_dict(vec![
             ("method".to_string(), Value::String(self.method)),
             ("path".to_string(), Value::String(self.path)),
             ("raw_path".to_string(), Value::String(self.raw_path)),
             ("params".to_string(), Value::new_dict(params)),
-            ("query".to_string(), Value::new_dict(self.query)),
-            ("headers".to_string(), Value::new_dict(self.headers)),
+            ("query".to_string(), Value::new_dict(query_val)),
+            ("headers".to_string(), Value::new_dict(headers_val)),
             ("body".to_string(), Value::String(self.body)),
             ("json".to_string(), parsed_json),
         ])
     }
 }
 
-/// Starts a routed HTTP/1.1 server for an `HttpServerHandle` with middleware support.
+enum InboundEvent {
+    Request {
+        req: ParsedRequest,
+        resp_tx: mpsc::Sender<String>,
+    },
+    DirectHandled,
+}
+
+enum ReadRequestOutcome {
+    Ok(ParsedRequest),
+    Empty,
+    BadRequest(String),
+    Timeout,
+    TooLarge(usize),
+    HeadersTooLarge,
+}
+
+struct ActiveWorkerGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Starts a hardened, concurrent HTTP/1.1 server for an `HttpServerHandle`.
+/// Socket I/O, request-body/header validation, and timeouts run concurrently across bounded
+/// worker threads while Likha route/middleware handlers dispatch safely on the runtime thread.
 pub fn serve_server<F>(
     server: &HttpServerHandle,
     addr: &str,
@@ -167,164 +249,306 @@ pub fn serve_server<F>(
 where
     F: FnMut(Value, Vec<Value>) -> Result<Value, RuntimeError>,
 {
+    server.reset_stop();
+    let (max_body_bytes, timeout_ms, max_concurrent, stop_flag) = {
+        let st = server.state.borrow();
+        (
+            st.max_body_bytes,
+            st.timeout_ms,
+            st.max_concurrent,
+            Arc::clone(&st.stop_flag),
+        )
+    };
+
     let listener = TcpListener::bind(addr).map_err(|e| RuntimeError {
         message: format!("http server failed to bind '{}': {}", addr, e),
         line,
         column,
     })?;
+    let _ = listener.set_nonblocking(true);
+
+    let (work_tx, work_rx) = mpsc::sync_channel::<InboundEvent>(max_concurrent.max(8));
+    let active_workers = Arc::new(AtomicUsize::new(0));
+
+    let accept_stop = Arc::clone(&stop_flag);
+    let accept_workers = Arc::clone(&active_workers);
+    let accept_tx = work_tx.clone();
+    let accept_handle = thread::spawn(move || {
+        let timeout = Duration::from_millis(timeout_ms.max(100));
+        while !accept_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let prev = accept_workers.fetch_add(1, Ordering::SeqCst);
+                    if prev >= max_concurrent {
+                        accept_workers.fetch_sub(1, Ordering::SeqCst);
+                        let resp = build_json_status_response(
+                            503,
+                            "Service Unavailable",
+                            "Server concurrency limit reached; retry shortly.",
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                        let _ = accept_tx.try_send(InboundEvent::DirectHandled);
+                        continue;
+                    }
+
+                    let worker_counter = Arc::clone(&accept_workers);
+                    let worker_tx = accept_tx.clone();
+                    thread::spawn(move || {
+                        let _guard = ActiveWorkerGuard {
+                            counter: worker_counter,
+                        };
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(timeout));
+                        let _ = stream.set_write_timeout(Some(timeout));
+
+                        match read_parsed_request_checked(&stream, max_body_bytes) {
+                            ReadRequestOutcome::Ok(req) => {
+                                let (resp_tx, resp_rx) = mpsc::channel::<String>();
+                                if worker_tx
+                                    .send(InboundEvent::Request { req, resp_tx })
+                                    .is_ok()
+                                {
+                                    let wait = timeout.max(Duration::from_secs(10));
+                                    if let Ok(raw_resp) = resp_rx.recv_timeout(wait) {
+                                        let _ = stream.write_all(raw_resp.as_bytes());
+                                        let _ = stream.flush();
+                                    }
+                                }
+                            }
+                            ReadRequestOutcome::TooLarge(limit) => {
+                                let resp = build_json_status_response(
+                                    413,
+                                    "Payload Too Large",
+                                    &format!("Request body exceeds maximum size of {} bytes.", limit),
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                                let _ = worker_tx.try_send(InboundEvent::DirectHandled);
+                            }
+                            ReadRequestOutcome::HeadersTooLarge => {
+                                let resp = build_json_status_response(
+                                    431,
+                                    "Request Header Fields Too Large",
+                                    "Request headers exceed allowed count or size limit.",
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                                let _ = worker_tx.try_send(InboundEvent::DirectHandled);
+                            }
+                            ReadRequestOutcome::Timeout => {
+                                let resp = build_json_status_response(
+                                    408,
+                                    "Request Timeout",
+                                    "Timed out waiting for complete HTTP request.",
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                                let _ = worker_tx.try_send(InboundEvent::DirectHandled);
+                            }
+                            ReadRequestOutcome::BadRequest(msg) => {
+                                let resp = build_json_status_response(400, "Bad Request", &msg);
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                                let _ = worker_tx.try_send(InboundEvent::DirectHandled);
+                            }
+                            ReadRequestOutcome::Empty => {}
+                        }
+                    });
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    });
+    drop(work_tx);
 
     let mut handled = 0usize;
-    for stream_res in listener.incoming() {
-        let mut stream = match stream_res {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-
-        if let Some(req) = read_parsed_request(&stream) {
-            let (cors_origin, matched_route, allowed_methods, not_found_handler, before_mw, after_mw) = {
-                let state = server.state.borrow();
-                let mut exact: Option<(Value, Vec<(String, Value)>)> = None;
-                let mut allowed: Vec<String> = Vec::new();
-
-                for route in &state.routes {
-                    if let Some(params) = match_route(&route.segments, &req.path) {
-                        if route.method == req.method || route.method == "ANY" {
-                            exact = Some((route.handler.clone(), params));
-                            break;
-                        }
-                        if !allowed.contains(&route.method) {
-                            allowed.push(route.method.clone());
-                        }
-                    }
-                }
-
-                (
-                    state.cors_origin.clone(),
-                    exact,
-                    allowed,
-                    state.not_found_handler.clone(),
-                    state.before_middleware.clone(),
-                    state.after_middleware.clone(),
-                )
-            };
-
-            let raw_response = if req.method == "OPTIONS"
-                && matched_route.is_none()
-                && cors_origin.is_some()
-            {
-                let mut hdrs = Vec::new();
-                apply_cors_headers(&mut hdrs, cors_origin.as_deref());
-                build_raw_response(204, &hdrs, "")
-            } else {
-                let req_method = req.method.clone();
-                let req_path = req.path.clone();
-                let (matched_handler, params) = match matched_route {
-                    Some((h, p)) => (Some(h), p),
-                    None => (None, Vec::new()),
-                };
-                let req_val = req.into_likha_value(params);
-
-                // 1. Run `before` middleware (`app.use(fn(req))`). Non-null return short-circuits.
-                let mut short_circuit: Option<Value> = None;
-                for mw in before_mw {
-                    match invoke_handler(mw, vec![req_val.clone()]) {
-                        Ok(Value::Null) => {}
-                        Ok(resp) => {
-                            short_circuit = Some(resp);
-                            break;
-                        }
-                        Err(err) => {
-                            short_circuit = Some(make_error_response_dict(500, &err.message));
-                            break;
-                        }
-                    }
-                }
-
-                // 2. Dispatch route handler (if not short-circuited by middleware).
-                let initial_resp = if let Some(resp) = short_circuit {
-                    resp
-                } else if let Some(handler) = matched_handler {
-                    match invoke_handler(handler, vec![req_val.clone()]) {
-                        Ok(resp) => resp,
-                        Err(err) => make_error_response_dict(500, &err.message),
-                    }
-                } else if !allowed_methods.is_empty() {
-                    let allow_header = allowed_methods.join(", ");
-                    let body = json::stringify(&Value::new_dict(vec![
-                        (
-                            "error".to_string(),
-                            Value::String("Method Not Allowed".to_string()),
-                        ),
-                        ("method".to_string(), Value::String(req_method)),
-                        ("path".to_string(), Value::String(req_path)),
-                        ("allowed".to_string(), Value::String(allow_header.clone())),
-                    ]))
-                    .unwrap_or_else(|_| "{\"error\":\"Method Not Allowed\"}".to_string());
-                    Value::new_dict(vec![
-                        ("status".to_string(), Value::Number(405.0)),
-                        (
-                            "headers".to_string(),
-                            Value::new_dict(vec![
-                                (
-                                    "Content-Type".to_string(),
-                                    Value::String("application/json; charset=utf-8".to_string()),
-                                ),
-                                ("Allow".to_string(), Value::String(allow_header)),
-                            ]),
-                        ),
-                        ("body".to_string(), Value::String(body)),
-                    ])
-                } else if let Some(nf_handler) = not_found_handler {
-                    match invoke_handler(nf_handler, vec![req_val.clone()]) {
-                        Ok(resp) => resp,
-                        Err(err) => make_error_response_dict(500, &err.message),
-                    }
-                } else {
-                    let body = json::stringify(&Value::new_dict(vec![
-                        ("error".to_string(), Value::String("Not Found".to_string())),
-                        ("method".to_string(), Value::String(req_method)),
-                        ("path".to_string(), Value::String(req_path)),
-                    ]))
-                    .unwrap_or_else(|_| "{\"error\":\"Not Found\"}".to_string());
-                    Value::new_dict(vec![
-                        ("status".to_string(), Value::Number(404.0)),
-                        (
-                            "headers".to_string(),
-                            Value::new_dict(vec![(
-                                "Content-Type".to_string(),
-                                Value::String("application/json; charset=utf-8".to_string()),
-                            )]),
-                        ),
-                        ("body".to_string(), Value::String(body)),
-                    ])
-                };
-
-                // 3. Normalize response & run `after` middleware hooks (`app.after(fn(req, res))`).
-                let mut resp_dict = normalize_to_response_dict(&initial_resp);
-                for amw in after_mw {
-                    match invoke_handler(amw, vec![req_val.clone(), resp_dict.clone()]) {
-                        Ok(Value::Null) => {}
-                        Ok(updated) => resp_dict = normalize_to_response_dict(&updated),
-                        Err(err) => {
-                            resp_dict = make_error_response_dict(500, &err.message);
-                            break;
-                        }
-                    }
-                }
-
-                format_http_response_with_cors(&resp_dict, cors_origin.as_deref())
-            };
-
-            let _ = stream.write_all(raw_response.as_bytes());
-            let _ = stream.flush();
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            break;
         }
-
-        handled += 1;
         if let Some(limit) = max_requests {
             if handled >= limit {
                 break;
             }
         }
+
+        let event = match work_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(ev) => ev,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        match event {
+            InboundEvent::DirectHandled => {
+                handled += 1;
+            }
+            InboundEvent::Request { req, resp_tx } => {
+                let (
+                    cors_origin,
+                    security_headers,
+                    matched_route,
+                    allowed_methods,
+                    not_found_handler,
+                    before_mw,
+                    after_mw,
+                ) = {
+                    let state = server.state.borrow();
+                    let mut exact: Option<(Value, Vec<(String, Value)>)> = None;
+                    let mut allowed: Vec<String> = Vec::new();
+
+                    for route in &state.routes {
+                        if let Some(params) = match_route(&route.segments, &req.path) {
+                            if route.method == req.method || route.method == "ANY" {
+                                exact = Some((route.handler.clone(), params));
+                                break;
+                            }
+                            if !allowed.contains(&route.method) {
+                                allowed.push(route.method.clone());
+                            }
+                        }
+                    }
+
+                    (
+                        state.cors_origin.clone(),
+                        state.security_headers,
+                        exact,
+                        allowed,
+                        state.not_found_handler.clone(),
+                        state.before_middleware.clone(),
+                        state.after_middleware.clone(),
+                    )
+                };
+
+                let raw_response = if req.method == "OPTIONS"
+                    && matched_route.is_none()
+                    && cors_origin.is_some()
+                {
+                    let mut hdrs = Vec::new();
+                    apply_cors_headers(&mut hdrs, cors_origin.as_deref());
+                    if security_headers {
+                        apply_security_headers(&mut hdrs);
+                    }
+                    build_raw_response(204, &hdrs, "")
+                } else {
+                    let req_method = req.method.clone();
+                    let req_path = req.path.clone();
+                    let (matched_handler, params) = match matched_route {
+                        Some((h, p)) => (Some(h), p),
+                        None => (None, Vec::new()),
+                    };
+                    let req_val = req.into_likha_value(params);
+
+                    // 1. Run `before` middleware (`app.use(fn(req))`). Non-null return short-circuits.
+                    let mut short_circuit: Option<Value> = None;
+                    for mw in before_mw {
+                        match invoke_handler(mw, vec![req_val.clone()]) {
+                            Ok(Value::Null) => {}
+                            Ok(resp) => {
+                                short_circuit = Some(resp);
+                                break;
+                            }
+                            Err(err) => {
+                                short_circuit = Some(make_error_response_dict(500, &err.message));
+                                break;
+                            }
+                        }
+                    }
+
+                    // 2. Dispatch route handler (if not short-circuited by middleware).
+                    let initial_resp = if let Some(resp) = short_circuit {
+                        resp
+                    } else if let Some(handler) = matched_handler {
+                        match invoke_handler(handler, vec![req_val.clone()]) {
+                            Ok(resp) => resp,
+                            Err(err) => make_error_response_dict(500, &err.message),
+                        }
+                    } else if !allowed_methods.is_empty() {
+                        let allow_header = allowed_methods.join(", ");
+                        let body = json::stringify(&Value::new_dict(vec![
+                            (
+                                "error".to_string(),
+                                Value::String("Method Not Allowed".to_string()),
+                            ),
+                            ("method".to_string(), Value::String(req_method)),
+                            ("path".to_string(), Value::String(req_path)),
+                            ("allowed".to_string(), Value::String(allow_header.clone())),
+                        ]))
+                        .unwrap_or_else(|_| "{\"error\":\"Method Not Allowed\"}".to_string());
+                        Value::new_dict(vec![
+                            ("status".to_string(), Value::Number(405.0)),
+                            (
+                                "headers".to_string(),
+                                Value::new_dict(vec![
+                                    (
+                                        "Content-Type".to_string(),
+                                        Value::String(
+                                            "application/json; charset=utf-8".to_string(),
+                                        ),
+                                    ),
+                                    ("Allow".to_string(), Value::String(allow_header)),
+                                ]),
+                            ),
+                            ("body".to_string(), Value::String(body)),
+                        ])
+                    } else if let Some(nf_handler) = not_found_handler {
+                        match invoke_handler(nf_handler, vec![req_val.clone()]) {
+                            Ok(resp) => resp,
+                            Err(err) => make_error_response_dict(500, &err.message),
+                        }
+                    } else {
+                        let body = json::stringify(&Value::new_dict(vec![
+                            ("error".to_string(), Value::String("Not Found".to_string())),
+                            ("method".to_string(), Value::String(req_method)),
+                            ("path".to_string(), Value::String(req_path)),
+                        ]))
+                        .unwrap_or_else(|_| "{\"error\":\"Not Found\"}".to_string());
+                        Value::new_dict(vec![
+                            ("status".to_string(), Value::Number(404.0)),
+                            (
+                                "headers".to_string(),
+                                Value::new_dict(vec![(
+                                    "Content-Type".to_string(),
+                                    Value::String("application/json; charset=utf-8".to_string()),
+                                )]),
+                            ),
+                            ("body".to_string(), Value::String(body)),
+                        ])
+                    };
+
+                    // 3. Normalize response & run `after` middleware hooks (`app.after(fn(req, res))`).
+                    let mut resp_dict = normalize_to_response_dict(&initial_resp);
+                    for amw in after_mw {
+                        match invoke_handler(amw, vec![req_val.clone(), resp_dict.clone()]) {
+                            Ok(Value::Null) => {}
+                            Ok(updated) => resp_dict = normalize_to_response_dict(&updated),
+                            Err(err) => {
+                                resp_dict = make_error_response_dict(500, &err.message);
+                                break;
+                            }
+                        }
+                    }
+
+                    format_http_response_full(&resp_dict, cors_origin.as_deref(), security_headers)
+                };
+
+                let _ = resp_tx.send(raw_response);
+                handled += 1;
+            }
+        }
+    }
+
+    // Graceful shutdown: stop accepting new connections and wait briefly for in-flight writes.
+    stop_flag.store(true, Ordering::SeqCst);
+    let _ = accept_handle.join();
+    let drain_deadline = Instant::now() + Duration::from_secs(1);
+    while active_workers.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
+        thread::sleep(Duration::from_millis(5));
     }
 
     Ok(())
@@ -678,21 +902,58 @@ where
             Err(_) => continue,
         };
 
-        if let Some(req) = read_parsed_request(&stream) {
-            let req_val = req.into_likha_value(Vec::new());
-            let response = match dispatch(req_val) {
-                Ok(resp_val) => format_http_response(&resp_val),
-                Err(err) => build_raw_response(
-                    500,
-                    &[(
-                        "Content-Type".to_string(),
-                        "text/plain; charset=utf-8".to_string(),
-                    )],
-                    &format!("Internal Server Error: {}", err.message),
-                ),
-            };
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)));
+        match read_parsed_request_checked(&stream, DEFAULT_MAX_BODY_BYTES) {
+            ReadRequestOutcome::Ok(req) => {
+                let req_val = req.into_likha_value(Vec::new());
+                let response = match dispatch(req_val) {
+                    Ok(resp_val) => format_http_response(&resp_val),
+                    Err(err) => build_raw_response(
+                        500,
+                        &[(
+                            "Content-Type".to_string(),
+                            "text/plain; charset=utf-8".to_string(),
+                        )],
+                        &format!("Internal Server Error: {}", err.message),
+                    ),
+                };
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+            ReadRequestOutcome::TooLarge(limit) => {
+                let resp = build_json_status_response(
+                    413,
+                    "Payload Too Large",
+                    &format!("Request body exceeds maximum size of {} bytes.", limit),
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            ReadRequestOutcome::HeadersTooLarge => {
+                let resp = build_json_status_response(
+                    431,
+                    "Request Header Fields Too Large",
+                    "Request headers exceed allowed count or size limit.",
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            ReadRequestOutcome::Timeout => {
+                let resp = build_json_status_response(
+                    408,
+                    "Request Timeout",
+                    "Timed out waiting for complete HTTP request.",
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            ReadRequestOutcome::BadRequest(msg) => {
+                let resp = build_json_status_response(400, "Bad Request", &msg);
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            ReadRequestOutcome::Empty => {}
         }
 
         handled += 1;
@@ -772,11 +1033,24 @@ fn match_route(segments: &[RouteSegment], req_path: &str) -> Option<Vec<(String,
     Some(params)
 }
 
-fn read_parsed_request(stream: &TcpStream) -> Option<ParsedRequest> {
+fn read_parsed_request_checked(stream: &TcpStream, max_body_bytes: usize) -> ReadRequestOutcome {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).ok()? == 0 {
-        return None;
+    match reader.read_line(&mut request_line) {
+        Ok(0) => return ReadRequestOutcome::Empty,
+        Ok(_) => {}
+        Err(ref e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            return ReadRequestOutcome::Timeout;
+        }
+        Err(_) => return ReadRequestOutcome::Empty,
+    }
+    if request_line.len() > MAX_HEADER_LINE_BYTES {
+        return ReadRequestOutcome::HeadersTooLarge;
     }
 
     let parts: Vec<&str> = request_line
@@ -784,35 +1058,62 @@ fn read_parsed_request(stream: &TcpStream) -> Option<ParsedRequest> {
         .split_whitespace()
         .collect();
     if parts.len() < 2 {
-        return None;
+        return ReadRequestOutcome::BadRequest("Malformed HTTP request line.".to_string());
     }
     let method = parts[0].to_ascii_uppercase();
     let raw_path = parts[1].to_string();
     let (path, query) = split_path_and_query(&raw_path);
 
-    let mut headers: Vec<(String, Value)> = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_length: usize = 0;
 
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).ok()?;
-        if n == 0 {
-            break;
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return ReadRequestOutcome::Timeout;
+            }
+            Err(_) => return ReadRequestOutcome::Empty,
+        }
+        if line.len() > MAX_HEADER_LINE_BYTES {
+            return ReadRequestOutcome::HeadersTooLarge;
         }
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             break;
         }
+        if headers.len() >= MAX_HEADER_COUNT {
+            return ReadRequestOutcome::HeadersTooLarge;
+        }
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0);
+                match val.parse::<usize>() {
+                    Ok(len) => {
+                        if len > max_body_bytes {
+                            return ReadRequestOutcome::TooLarge(max_body_bytes);
+                        }
+                        content_length = len;
+                    }
+                    Err(_) => {
+                        return ReadRequestOutcome::BadRequest(
+                            "Invalid Content-Length header.".to_string(),
+                        );
+                    }
+                }
             }
             if let Some((_, existing)) = headers.iter_mut().find(|(ek, _)| ek == &key) {
-                *existing = Value::String(val);
+                *existing = val;
             } else {
-                headers.push((key, Value::String(val)));
+                headers.push((key, val));
             }
         }
     }
@@ -820,12 +1121,27 @@ fn read_parsed_request(stream: &TcpStream) -> Option<ParsedRequest> {
     let mut body = String::new();
     if content_length > 0 {
         let mut buf = vec![0u8; content_length];
-        if reader.read_exact(&mut buf).is_ok() {
-            body = String::from_utf8_lossy(&buf).to_string();
+        match reader.read_exact(&mut buf) {
+            Ok(()) => {
+                body = String::from_utf8_lossy(&buf).to_string();
+            }
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return ReadRequestOutcome::Timeout;
+            }
+            Err(_) => {
+                return ReadRequestOutcome::BadRequest(
+                    "Incomplete HTTP request body.".to_string(),
+                );
+            }
         }
     }
 
-    Some(ParsedRequest {
+    ReadRequestOutcome::Ok(ParsedRequest {
         method,
         path,
         raw_path,
@@ -833,6 +1149,22 @@ fn read_parsed_request(stream: &TcpStream) -> Option<ParsedRequest> {
         headers,
         body,
     })
+}
+
+fn build_json_status_response(status: u16, error: &str, message: &str) -> String {
+    let body = json::stringify(&Value::new_dict(vec![
+        ("error".to_string(), Value::String(error.to_string())),
+        ("message".to_string(), Value::String(message.to_string())),
+    ]))
+    .unwrap_or_else(|_| format!("{{\"error\":\"{}\"}}", error));
+    build_raw_response(
+        status,
+        &[(
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        )],
+        &body,
+    )
 }
 
 fn parse_optional_json_body(headers: &[(String, Value)], body: &str) -> Value {
@@ -851,7 +1183,7 @@ fn parse_optional_json_body(headers: &[(String, Value)], body: &str) -> Value {
     }
 }
 
-fn split_path_and_query(raw: &str) -> (String, Vec<(String, Value)>) {
+fn split_path_and_query(raw: &str) -> (String, Vec<(String, String)>) {
     let Some((path, qs)) = raw.split_once('?') else {
         return (raw.to_string(), Vec::new());
     };
@@ -865,9 +1197,9 @@ fn split_path_and_query(raw: &str) -> (String, Vec<(String, Value)>) {
             None => (url_decode(pair), String::new()),
         };
         if let Some((_, existing)) = query.iter_mut().find(|(ek, _)| ek == &k) {
-            *existing = Value::String(v);
+            *existing = v;
         } else {
-            query.push((k, Value::String(v)));
+            query.push((k, v));
         }
     }
     (path.to_string(), query)
@@ -919,11 +1251,31 @@ fn apply_cors_headers(headers: &mut Vec<(String, String)>, cors_origin: Option<&
     );
 }
 
-fn format_http_response(val: &Value) -> String {
-    format_http_response_with_cors(val, None)
+fn apply_security_headers(headers: &mut Vec<(String, String)>) {
+    let mut ensure = |key: &str, val: &str| {
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            headers.push((key.to_string(), val.to_string()));
+        }
+    };
+    ensure("X-Content-Type-Options", "nosniff");
+    ensure("X-Frame-Options", "DENY");
+    ensure("Referrer-Policy", "no-referrer");
+    ensure("X-XSS-Protection", "0");
 }
 
-fn format_http_response_with_cors(val: &Value, cors_origin: Option<&str>) -> String {
+fn sanitize_header_text(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn format_http_response(val: &Value) -> String {
+    format_http_response_full(val, None, false)
+}
+
+fn format_http_response_full(
+    val: &Value,
+    cors_origin: Option<&str>,
+    security_headers: bool,
+) -> String {
     match val {
         Value::Dict(entries) => {
             let borrowed = entries.borrow();
@@ -965,6 +1317,9 @@ fn format_http_response_with_cors(val: &Value, cors_origin: Option<&str>) -> Str
                     "application/json; charset=utf-8".to_string(),
                 ));
                 apply_cors_headers(&mut headers, cors_origin);
+                if security_headers {
+                    apply_security_headers(&mut headers);
+                }
                 let json_body = json::stringify(val).unwrap_or_else(|_| val.to_string());
                 return build_raw_response(200, &headers, &json_body);
             }
@@ -979,6 +1334,9 @@ fn format_http_response_with_cors(val: &Value, cors_origin: Option<&str>) -> Str
                 ));
             }
             apply_cors_headers(&mut headers, cors_origin);
+            if security_headers {
+                apply_security_headers(&mut headers);
+            }
             build_raw_response(status, &headers, &body)
         }
         other => {
@@ -987,6 +1345,9 @@ fn format_http_response_with_cors(val: &Value, cors_origin: Option<&str>) -> Str
                 "text/plain; charset=utf-8".to_string(),
             )];
             apply_cors_headers(&mut headers, cors_origin);
+            if security_headers {
+                apply_security_headers(&mut headers);
+            }
             build_raw_response(200, &headers, &other.to_string())
         }
     }
@@ -1005,15 +1366,24 @@ fn build_raw_response(status: u16, headers: &[(String, String)], body: &str) -> 
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
+        413 => "Payload Too Large",
         422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "OK",
     };
 
     let mut out = format!("HTTP/1.1 {} {}\r\n", status, reason);
     for (k, v) in headers {
-        out.push_str(&format!("{}: {}\r\n", k, v));
+        let safe_k = sanitize_header_text(k);
+        let safe_v = sanitize_header_text(v);
+        if !safe_k.is_empty() {
+            out.push_str(&format!("{}: {}\r\n", safe_k, safe_v));
+        }
     }
     out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     out.push_str("Connection: close\r\n\r\n");
@@ -1032,8 +1402,8 @@ mod tests {
         assert_eq!(
             q,
             vec![
-                ("name".to_string(), Value::String("Romar Dev".into())),
-                ("page".to_string(), Value::String("2".into())),
+                ("name".to_string(), "Romar Dev".to_string()),
+                ("page".to_string(), "2".to_string()),
             ]
         );
 

@@ -4,6 +4,7 @@
 *.pdb
 
 # Likha compiled artifacts & packaged extensions
+.likha/
 *.lbc
 *.ll
 *.exe

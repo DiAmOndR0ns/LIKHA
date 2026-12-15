@@ -140,11 +140,11 @@
       "patterns": [
         {
           "name": "support.module.likha",
-          "match": "\\b(database|http|crypto)\\b"
+          "match": "\\b(database|http|crypto|logging)\\b"
         },
         {
           "name": "support.function.builtin.likha",
-          "match": "\\b(len|str|num|type_of|range|push|pop|input|keys|values|remove|split|join|abs|min|max|read_file|write_file|file_exists|args|env_get|slice|trim|upper|lower|replace|is_instance|items|enumerate|tuple|list|json_parse|json_stringify|cwd|list_dir|make_dir|delete_file|time_ms|sleep|shell|http_serve)\\b"
+          "match": "\\b(len|str|num|type_of|range|push|pop|input|keys|values|remove|split|join|abs|min|max|read_file|write_file|file_exists|args|env_get|env_require|env_load|slice|trim|upper|lower|replace|is_instance|items|enumerate|tuple|list|json_parse|json_stringify|cwd|list_dir|make_dir|delete_file|time_ms|sleep|shell|http_serve)\\b"
         }
       ]
     },

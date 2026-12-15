@@ -9,7 +9,7 @@ use std::{env, fs, process};
 use likha::target::{EmitKind, Target};
 use likha::{
     ast, bytecode, compiler, dap, diagnostic, formatter, interpreter, lexer, llvm_ir, loader, lsp,
-    native, parser, project, repl, sema, token, vm,
+    native, package, parser, project, repl, sema, token, vm,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -604,15 +604,43 @@ fn print_targets() {
     }
 }
 
-fn init_command(project_arg: Option<&str>) {
+fn init_command(args: &[&str]) {
+    let mut is_lib = false;
+    let mut project_arg: Option<&str> = None;
+
+    for &arg in args {
+        match arg {
+            "--lib" => is_lib = true,
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha init'.", other);
+                eprintln!("Usage: likha init [--lib] [project-name]");
+                process::exit(1);
+            }
+            name => {
+                if project_arg.is_some() {
+                    eprintln!("Unexpected extra argument '{}'.", name);
+                    process::exit(1);
+                }
+                project_arg = Some(name);
+            }
+        }
+    }
+
     let (target_dir, explicit_name) = match project_arg {
         Some(name) => (PathBuf::from(name), Some(name)),
         None => (PathBuf::from("."), None),
     };
-    match project::init_project(&target_dir, explicit_name) {
+    let result = if is_lib {
+        project::init_library_project(&target_dir, explicit_name)
+    } else {
+        project::init_project(&target_dir, explicit_name)
+    };
+    match result {
         Ok(summary) => {
+            let kind = if is_lib { "library" } else { "backend project" };
             println!(
-                "Initialized Likha backend project '{}' in '{}':",
+                "Initialized Likha {} '{}' in '{}':",
+                kind,
                 summary.project_name,
                 summary.root_dir.display()
             );
@@ -623,12 +651,235 @@ fn init_command(project_arg: Option<&str>) {
             if let Some(dir_name) = project_arg {
                 println!("  cd {}", dir_name);
             }
-            println!("  likha check");
-            println!("  likha run --vm --release");
-            println!("  likha build --emit exe --release");
+            if is_lib {
+                println!("  likha check");
+                println!("  likha publish");
+            } else {
+                println!("  likha check");
+                println!("  likha run --vm --release");
+                println!("  likha build --emit exe --release");
+            }
         }
         Err(err) => {
             eprintln!("{}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn add_command(args: &[&str]) {
+    let mut pkg_arg: Option<&str> = None;
+    let mut path_opt: Option<&str> = None;
+    let mut registry_opt: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--path" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected directory path after '--path'.");
+                    process::exit(1);
+                }
+                path_opt = Some(args[i]);
+            }
+            "--registry" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected registry directory after '--registry'.");
+                    process::exit(1);
+                }
+                registry_opt = Some(PathBuf::from(args[i]));
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha add'.", other);
+                eprintln!("Usage: likha add <pkg>[@<version>] [--path <dir>] [--registry <dir>]");
+                process::exit(1);
+            }
+            spec => {
+                if pkg_arg.is_some() {
+                    eprintln!("Unexpected extra argument '{}'.", spec);
+                    process::exit(1);
+                }
+                pkg_arg = Some(spec);
+            }
+        }
+        i += 1;
+    }
+
+    match package::add_dependency(Path::new("."), pkg_arg, path_opt, registry_opt) {
+        Ok((name, summary)) => {
+            if let Some(pkg) = summary.packages.iter().find(|p| p.name == name) {
+                println!(
+                    "Added '{}@{}' ({}, {}).",
+                    pkg.name,
+                    pkg.version,
+                    pkg.source,
+                    &pkg.checksum[..pkg.checksum.len().min(19)]
+                );
+            } else {
+                println!("Added dependency '{}'.", name);
+            }
+            println!(
+                "Installed {} package(s) and updated '{}'.",
+                summary.packages.len(),
+                package::LOCKFILE_NAME
+            );
+        }
+        Err(err) => {
+            eprintln!("Package error: {}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn remove_command(args: &[&str]) {
+    if args.len() != 1 || args[0].starts_with('-') {
+        eprintln!("Usage: likha remove <package>");
+        process::exit(1);
+    }
+    let pkg_name = args[0];
+    match package::remove_dependency(Path::new("."), pkg_name) {
+        Ok(summary) => {
+            println!(
+                "Removed '{}'. {} package(s) remaining ({} pruned); updated '{}'.",
+                pkg_name,
+                summary.packages.len(),
+                summary.pruned,
+                package::LOCKFILE_NAME
+            );
+        }
+        Err(err) => {
+            eprintln!("Package error: {}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn install_command(args: &[&str]) {
+    let mut opts = package::InstallOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--frozen" | "--locked" => opts.frozen = true,
+            "--registry" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected registry directory after '--registry'.");
+                    process::exit(1);
+                }
+                opts.registry_override = Some(PathBuf::from(args[i]));
+            }
+            other => {
+                eprintln!("Unknown option '{}' for 'likha install'.", other);
+                eprintln!("Usage: likha install [--frozen] [--registry <dir>]");
+                process::exit(1);
+            }
+        }
+        i += 1;
+    }
+
+    match package::install_dependencies(Path::new("."), &opts) {
+        Ok(summary) => {
+            if summary.packages.is_empty() {
+                println!("No dependencies listed in '{}'.", project::MANIFEST_FILE);
+            } else {
+                for pkg in &summary.packages {
+                    println!("  + {}@{} ({})", pkg.name, pkg.version, pkg.source);
+                }
+                println!(
+                    "Installed {} package(s) with verified SHA-256 integrity.",
+                    summary.packages.len()
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("Install failed: {}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn update_command(args: &[&str]) {
+    let mut opts = package::InstallOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--registry" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected registry directory after '--registry'.");
+                    process::exit(1);
+                }
+                opts.registry_override = Some(PathBuf::from(args[i]));
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha update'.", other);
+                eprintln!("Usage: likha update [package] [--registry <dir>]");
+                process::exit(1);
+            }
+            pkg => {
+                opts.update_target = Some(pkg.to_string());
+            }
+        }
+        i += 1;
+    }
+    if opts.update_target.is_none() {
+        opts.update_all = true;
+    }
+
+    match package::install_dependencies(Path::new("."), &opts) {
+        Ok(summary) => {
+            for pkg in &summary.packages {
+                println!("  ^ {}@{} ({})", pkg.name, pkg.version, pkg.source);
+            }
+            println!(
+                "Updated {} package(s) and wrote '{}'.",
+                summary.packages.len(),
+                package::LOCKFILE_NAME
+            );
+        }
+        Err(err) => {
+            eprintln!("Update failed: {}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn publish_command(args: &[&str]) {
+    let mut registry_opt: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--registry" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected registry directory after '--registry'.");
+                    process::exit(1);
+                }
+                registry_opt = Some(PathBuf::from(args[i]));
+            }
+            other => {
+                eprintln!("Unknown option '{}' for 'likha publish'.", other);
+                eprintln!("Usage: likha publish [--registry <dir>]");
+                process::exit(1);
+            }
+        }
+        i += 1;
+    }
+
+    match package::publish_package(Path::new("."), registry_opt.as_deref()) {
+        Ok(summary) => {
+            println!(
+                "Published '{}@{}' to '{}'",
+                summary.name,
+                summary.version,
+                summary.destination.display()
+            );
+            println!("  checksum: {}", summary.checksum);
+        }
+        Err(err) => {
+            eprintln!("Publish failed: {}", err);
             process::exit(1);
         }
     }
@@ -805,7 +1056,12 @@ fn print_usage() {
     println!("Usage:");
     println!("  likha                                           Start the interactive REPL");
     println!("  likha repl                                      Start the interactive REPL");
-    println!("  likha init [project-name]                       Scaffold a new Likha backend project");
+    println!("  likha init [--lib] [project-name]               Scaffold a Likha backend project or reusable library");
+    println!("  likha add <pkg>[@<ver>] [--path <dir>]          Add & install a Likha package dependency");
+    println!("  likha remove <pkg>                              Remove a dependency and prune unused packages");
+    println!("  likha install [--frozen]                        Install dependencies from likha.toml / likha.lock");
+    println!("  likha update [pkg]                              Update dependencies to latest compatible versions");
+    println!("  likha publish [--registry <dir>]                Publish the current library to the local registry");
     println!("  likha run [file.src|file.lbc]                   Execute source (interpreter), bytecode (VM), or project");
     println!("  likha run --vm [--release] [file.src]           Compile and execute on the Likha VM (uses likha.toml if omitted)");
     println!("  likha <file.src|file.lbc>                       Execute a file (shorthand)");
@@ -861,11 +1117,23 @@ fn main() {
         ["--version"] | ["-V"] => {
             println!("Likha v{}", VERSION);
         }
-        ["init"] => {
-            init_command(None);
+        ["init", rest @ ..] => {
+            init_command(rest);
         }
-        ["init", name] => {
-            init_command(Some(name));
+        ["add", rest @ ..] => {
+            add_command(rest);
+        }
+        ["remove", rest @ ..] => {
+            remove_command(rest);
+        }
+        ["install", rest @ ..] => {
+            install_command(rest);
+        }
+        ["update", rest @ ..] => {
+            update_command(rest);
+        }
+        ["publish", rest @ ..] => {
+            publish_command(rest);
         }
         ["check"] => {
             let entry = resolve_manifest_entry_or_exit("check");

@@ -193,6 +193,13 @@ pub fn jwt_sign(
     line: usize,
     column: usize,
 ) -> Result<String, RuntimeError> {
+    if secret.is_empty() {
+        return Err(RuntimeError {
+            message: "crypto.jwt_sign() requires a non-empty secret.".to_string(),
+            line,
+            column,
+        });
+    }
     let mut claims = match payload {
         Value::Dict(d) => d.borrow().clone(),
         other => {
@@ -249,6 +256,10 @@ pub fn jwt_verify(
         column,
     };
 
+    if secret.is_empty() {
+        return Err(err("secret must not be empty."));
+    }
+
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return Err(err("expected 3 dot-separated segments."));
@@ -285,9 +296,25 @@ pub fn jwt_verify(
 
     if let Value::Dict(d) = &payload_val {
         let now = unix_timestamp_secs() as f64;
-        if let Some((_, Value::Number(exp))) = d.borrow().iter().find(|(k, _)| k == "exp") {
-            if now >= *exp {
-                return Err(err("token has expired."));
+        let borrowed = d.borrow();
+        if let Some((_, exp_val)) = borrowed.iter().find(|(k, _)| k == "exp") {
+            match exp_val {
+                Value::Number(exp) if exp.is_finite() => {
+                    if now >= *exp {
+                        return Err(err("token has expired."));
+                    }
+                }
+                _ => return Err(err("'exp' claim must be a finite numeric timestamp.")),
+            }
+        }
+        if let Some((_, nbf_val)) = borrowed.iter().find(|(k, _)| k == "nbf") {
+            match nbf_val {
+                Value::Number(nbf) if nbf.is_finite() => {
+                    if now < *nbf {
+                        return Err(err("token is not yet valid (nbf)."));
+                    }
+                }
+                _ => return Err(err("'nbf' claim must be a finite numeric timestamp.")),
             }
         }
     }
@@ -331,7 +358,7 @@ fn unix_timestamp_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

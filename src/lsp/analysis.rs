@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::lexer::Lexer;
 use crate::loader::resolve_imports_in_dir;
+use crate::package;
 use crate::parser::Parser;
 use crate::sema::SemanticAnalyzer;
 
@@ -204,24 +205,69 @@ impl DocumentAnalysis {
                 } => {
                     if *is_native {
                         let name = alias.clone().unwrap_or_else(|| path.clone());
-                        var_types.insert(name.clone(), path.clone());
-                        self.symbols.push(SymbolInfo {
-                            name: name.clone(),
-                            kind: SymbolKind::Module,
-                            params: Vec::new(),
-                            detail: format!("native module '{}'", path),
-                            inferred_type: Some(path.clone()),
-                            uri: self.uri.clone(),
-                            line: stmt.line,
-                            column: stmt.column,
-                        });
-                        self.imports.push(ImportTarget {
-                            line: stmt.line,
-                            raw_path: path.clone(),
-                            resolved_uri: None,
-                            alias: Some(name),
-                            is_native: true,
-                        });
+                        if matches!(path.as_str(), "database" | "http" | "crypto" | "logging") {
+                            var_types.insert(name.clone(), path.clone());
+                            self.symbols.push(SymbolInfo {
+                                name: name.clone(),
+                                kind: SymbolKind::Module,
+                                params: Vec::new(),
+                                detail: format!("native module '{}'", path),
+                                inferred_type: Some(path.clone()),
+                                uri: self.uri.clone(),
+                                line: stmt.line,
+                                column: stmt.column,
+                            });
+                            self.imports.push(ImportTarget {
+                                line: stmt.line,
+                                raw_path: path.clone(),
+                                resolved_uri: None,
+                                alias: Some(name),
+                                is_native: true,
+                            });
+                        } else if let Ok(Some(pkg_entry)) =
+                            package::resolve_installed_package_entry(base_dir, path)
+                        {
+                            let resolved_uri = path_to_uri(&pkg_entry);
+                            let exported = load_file_exports(&pkg_entry, &resolved_uri);
+                            var_types.insert(name.clone(), format!("module:{}", name));
+                            self.symbols.push(SymbolInfo {
+                                name: name.clone(),
+                                kind: SymbolKind::Module,
+                                params: Vec::new(),
+                                detail: format!("package '{}'", path),
+                                inferred_type: Some(format!("module:{}", name)),
+                                uri: resolved_uri.clone(),
+                                line: 1,
+                                column: 1,
+                            });
+                            self.module_exports.insert(name.clone(), exported);
+                            self.imports.push(ImportTarget {
+                                line: stmt.line,
+                                raw_path: path.clone(),
+                                resolved_uri: Some(resolved_uri),
+                                alias: Some(name),
+                                is_native: false,
+                            });
+                        } else {
+                            var_types.insert(name.clone(), path.clone());
+                            self.symbols.push(SymbolInfo {
+                                name: name.clone(),
+                                kind: SymbolKind::Module,
+                                params: Vec::new(),
+                                detail: format!("module '{}'", path),
+                                inferred_type: Some(path.clone()),
+                                uri: self.uri.clone(),
+                                line: stmt.line,
+                                column: stmt.column,
+                            });
+                            self.imports.push(ImportTarget {
+                                line: stmt.line,
+                                raw_path: path.clone(),
+                                resolved_uri: None,
+                                alias: Some(name),
+                                is_native: true,
+                            });
+                        }
                     } else {
                         let resolved_path = resolve_rel_path(base_dir, path);
                         let resolved_uri = path_to_uri(&resolved_path);

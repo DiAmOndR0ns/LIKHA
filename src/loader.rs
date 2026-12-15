@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{Expr, ExprKind, Literal, Program, Stmt, StmtKind};
 use crate::diagnostic::{format_lex_error, format_parse_error};
 use crate::lexer::Lexer;
+use crate::package;
 use crate::parser::Parser;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,38 +93,57 @@ fn resolve_stmts(
                 alias,
                 is_native: true,
             } => {
-                if !is_supported_native_module(&path) {
-                    return Err(LoadError {
-                        message: format!(
-                            "[line {}, column {}] Unknown native module '{}'. Available native modules: database, http, crypto.",
-                            stmt.line, stmt.column, path
-                        ),
-                    });
+                if is_supported_native_module(&path) {
+                    let binding_name = alias.unwrap_or_else(|| path.clone());
+                    out.push(Stmt::new(
+                        StmtKind::Let {
+                            name: binding_name,
+                            value: Expr::new(
+                                ExprKind::Call {
+                                    callee: Box::new(Expr::new(
+                                        ExprKind::Identifier("__native_module".to_string()),
+                                        stmt.line,
+                                        stmt.column,
+                                    )),
+                                    args: vec![Expr::new(
+                                        ExprKind::Literal(Literal::String(path)),
+                                        stmt.line,
+                                        stmt.column,
+                                    )],
+                                },
+                                stmt.line,
+                                stmt.column,
+                            ),
+                        },
+                        stmt.line,
+                        stmt.column,
+                    ));
+                } else {
+                    let pkg_entry = package::resolve_installed_package_entry(base_dir, &path)
+                        .map_err(|msg| LoadError {
+                            message: format!("[line {}, column {}] {}", stmt.line, stmt.column, msg),
+                        })?;
+                    let Some(target_path) = pkg_entry else {
+                        return Err(LoadError {
+                            message: format!(
+                                "[line {}, column {}] Unknown native module '{}' (and no installed package '{}' found). Available native modules: database, http, crypto, logging — or install a package with 'likha add {}'.",
+                                stmt.line, stmt.column, path, path, path
+                            ),
+                        });
+                    };
+                    let binding_name = alias.unwrap_or_else(|| path.clone());
+                    load_isolated_module(
+                        &target_path,
+                        &path,
+                        &binding_name,
+                        &path,
+                        base_dir,
+                        stmt.line,
+                        stmt.column,
+                        state,
+                        out,
+                    )?;
                 }
-                let binding_name = alias.unwrap_or_else(|| path.clone());
-                out.push(Stmt::new(
-                    StmtKind::Let {
-                        name: binding_name,
-                        value: Expr::new(
-                            ExprKind::Call {
-                                callee: Box::new(Expr::new(
-                                    ExprKind::Identifier("__native_module".to_string()),
-                                    stmt.line,
-                                    stmt.column,
-                                )),
-                                args: vec![Expr::new(
-                                    ExprKind::Literal(Literal::String(path)),
-                                    stmt.line,
-                                    stmt.column,
-                                )],
-                            },
-                            stmt.line,
-                            stmt.column,
-                        ),
-                    },
-                    stmt.line,
-                    stmt.column,
-                ));
             }
             StmtKind::Import {
                 path,
@@ -166,118 +186,141 @@ fn resolve_stmts(
                 is_native: false,
             } => {
                 let target_path = resolve_module_path(base_dir, &path);
-                let canonical = canonical_or_owned(&target_path);
-
-                if state.stack.contains(&canonical) {
-                    return Err(LoadError {
-                        message: format!(
-                            "[line {}, column {}] Circular import detected: '{}'.",
-                            stmt.line,
-                            stmt.column,
-                            target_path.display()
-                        ),
-                    });
-                }
-
-                let cache_var = if let Some(existing) = state.cached_modules.get(&canonical) {
-                    existing.clone()
-                } else {
-                    let mod_source =
-                        read_module_file(&target_path, &path, stmt.line, stmt.column)?;
-                    let mod_program = parse_source(&mod_source, &target_path)?;
-                    let mod_dir = target_path
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(base_dir);
-
-                    let mod_id = state.next_mod_id;
-                    state.next_mod_id += 1;
-                    let init_fn_name = format!("__likha_mod_init_{}", mod_id);
-                    let cache_name = format!("__likha_mod_cache_{}", mod_id);
-
-                    state.stack.push(canonical.clone());
-                    let mut mod_body = Vec::new();
-                    resolve_stmts(mod_program.statements, mod_dir, state, &mut mod_body)?;
-                    state.stack.pop();
-
-                    let export_names = collect_export_names(&mod_body);
-                    let export_pairs: Vec<(String, Expr)> = export_names
-                        .into_iter()
-                        .map(|n| {
-                            let ident =
-                                Expr::new(ExprKind::Identifier(n.clone()), stmt.line, stmt.column);
-                            (n, ident)
-                        })
-                        .collect();
-
-                    let mod_display_name = target_path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&alias)
-                        .to_string();
-
-                    mod_body.push(Stmt::new(
-                        StmtKind::Return {
-                            value: Some(Expr::new(
-                                ExprKind::MakeModule {
-                                    name: mod_display_name,
-                                    exports: export_pairs,
-                                },
-                                stmt.line,
-                                stmt.column,
-                            )),
-                        },
-                        stmt.line,
-                        stmt.column,
-                    ));
-
-                    // Hoist module initializer and cached singleton to top level so every importer
-                    // shares the exact same initialized Module instance.
-                    state.hoisted_defs.push(Stmt::new(
-                        StmtKind::FnDecl {
-                            name: init_fn_name.clone(),
-                            params: Vec::new(),
-                            body: mod_body,
-                        },
-                        stmt.line,
-                        stmt.column,
-                    ));
-                    state.hoisted_defs.push(Stmt::new(
-                        StmtKind::Let {
-                            name: cache_name.clone(),
-                            value: Expr::new(
-                                ExprKind::Call {
-                                    callee: Box::new(Expr::new(
-                                        ExprKind::Identifier(init_fn_name),
-                                        stmt.line,
-                                        stmt.column,
-                                    )),
-                                    args: Vec::new(),
-                                },
-                                stmt.line,
-                                stmt.column,
-                            ),
-                        },
-                        stmt.line,
-                        stmt.column,
-                    ));
-
-                    state.cached_modules.insert(canonical, cache_name.clone());
-                    cache_name
-                };
-
-                out.push(Stmt::new(
-                    StmtKind::Let {
-                        name: alias,
-                        value: Expr::new(ExprKind::Identifier(cache_var), stmt.line, stmt.column),
-                    },
+                let mod_display_name = target_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&alias)
+                    .to_string();
+                load_isolated_module(
+                    &target_path,
+                    &path,
+                    &alias,
+                    &mod_display_name,
+                    base_dir,
                     stmt.line,
                     stmt.column,
-                ));
+                    state,
+                    out,
+                )?;
             }
             _ => out.push(stmt),
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_isolated_module(
+    target_path: &Path,
+    raw_path: &str,
+    binding_name: &str,
+    display_name: &str,
+    fallback_dir: &Path,
+    line: usize,
+    column: usize,
+    state: &mut LoaderState,
+    out: &mut Vec<Stmt>,
+) -> Result<(), LoadError> {
+    let canonical = canonical_or_owned(target_path);
+
+    if state.stack.contains(&canonical) {
+        return Err(LoadError {
+            message: format!(
+                "[line {}, column {}] Circular import detected: '{}'.",
+                line,
+                column,
+                target_path.display()
+            ),
+        });
+    }
+
+    let cache_var = if let Some(existing) = state.cached_modules.get(&canonical) {
+        existing.clone()
+    } else {
+        let mod_source = read_module_file(target_path, raw_path, line, column)?;
+        let mod_program = parse_source(&mod_source, target_path)?;
+        let mod_dir = target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(fallback_dir);
+
+        let mod_id = state.next_mod_id;
+        state.next_mod_id += 1;
+        let init_fn_name = format!("__likha_mod_init_{}", mod_id);
+        let cache_name = format!("__likha_mod_cache_{}", mod_id);
+
+        state.stack.push(canonical.clone());
+        let mut mod_body = Vec::new();
+        resolve_stmts(mod_program.statements, mod_dir, state, &mut mod_body)?;
+        state.stack.pop();
+
+        let export_names = collect_export_names(&mod_body);
+        let export_pairs: Vec<(String, Expr)> = export_names
+            .into_iter()
+            .map(|n| {
+                let ident = Expr::new(ExprKind::Identifier(n.clone()), line, column);
+                (n, ident)
+            })
+            .collect();
+
+        mod_body.push(Stmt::new(
+            StmtKind::Return {
+                value: Some(Expr::new(
+                    ExprKind::MakeModule {
+                        name: display_name.to_string(),
+                        exports: export_pairs,
+                    },
+                    line,
+                    column,
+                )),
+            },
+            line,
+            column,
+        ));
+
+        // Hoist module initializer and cached singleton to top level so every importer
+        // shares the exact same initialized Module instance.
+        state.hoisted_defs.push(Stmt::new(
+            StmtKind::FnDecl {
+                name: init_fn_name.clone(),
+                params: Vec::new(),
+                body: mod_body,
+            },
+            line,
+            column,
+        ));
+        state.hoisted_defs.push(Stmt::new(
+            StmtKind::Let {
+                name: cache_name.clone(),
+                value: Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(Expr::new(
+                            ExprKind::Identifier(init_fn_name),
+                            line,
+                            column,
+                        )),
+                        args: Vec::new(),
+                    },
+                    line,
+                    column,
+                ),
+            },
+            line,
+            column,
+        ));
+
+        state.cached_modules.insert(canonical, cache_name.clone());
+        cache_name
+    };
+
+    out.push(Stmt::new(
+        StmtKind::Let {
+            name: binding_name.to_string(),
+            value: Expr::new(ExprKind::Identifier(cache_var), line, column),
+        },
+        line,
+        column,
+    ));
     Ok(())
 }
 
@@ -362,5 +405,5 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 }
 
 fn is_supported_native_module(name: &str) -> bool {
-    matches!(name, "database" | "http" | "crypto")
+    matches!(name, "database" | "http" | "crypto" | "logging")
 }

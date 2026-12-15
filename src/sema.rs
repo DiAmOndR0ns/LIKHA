@@ -609,6 +609,7 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::ReadFile
         | Builtin::FileExists
         | Builtin::EnvGet
+        | Builtin::EnvRequire
         | Builtin::Trim
         | Builtin::Upper
         | Builtin::Lower
@@ -631,9 +632,14 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::DbClose
         | Builtin::DbIsOpen
         | Builtin::DbLastInsertId
+        | Builtin::DbCheckpoint
         | Builtin::HttpServerRoutes
+        | Builtin::HttpServerEnableSecurityHeaders
+        | Builtin::HttpServerStop
         | Builtin::CryptoSha256
-        | Builtin::CryptoHashPassword => Arity::Exact(1),
+        | Builtin::CryptoHashPassword
+        | Builtin::LogSetLevel
+        | Builtin::LogSetFormat => Arity::Exact(1),
         Builtin::Push
         | Builtin::Remove
         | Builtin::Split
@@ -641,12 +647,17 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::WriteFile
         | Builtin::IsInstance
         | Builtin::DbMigrate
+        | Builtin::DbSetBusyTimeout
         | Builtin::HttpServerNotFound
         | Builtin::HttpServerUse
         | Builtin::HttpServerAfter
+        | Builtin::HttpServerSetMaxBodySize
+        | Builtin::HttpServerSetTimeout
+        | Builtin::HttpServerSetMaxConcurrent
         | Builtin::CryptoHmacSha256
         | Builtin::CryptoVerifyPassword
-        | Builtin::CryptoJwtVerify => Arity::Exact(2),
+        | Builtin::CryptoJwtVerify
+        | Builtin::CryptoConstantTimeEq => Arity::Exact(2),
         Builtin::Replace
         | Builtin::HttpServerGet
         | Builtin::HttpServerPost
@@ -654,7 +665,12 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::HttpServerPatch
         | Builtin::HttpServerDelete => Arity::Exact(3),
         Builtin::HttpServerRoute => Arity::Exact(4),
-        Builtin::HttpServerEnableCors | Builtin::HttpClientGet => Arity::Range(1, 2),
+        Builtin::HttpServerEnableCors
+        | Builtin::HttpClientGet
+        | Builtin::LogDebug
+        | Builtin::LogInfo
+        | Builtin::LogWarn
+        | Builtin::LogError => Arity::Range(1, 2),
         Builtin::Slice
         | Builtin::HttpServe
         | Builtin::DbExecute
@@ -668,7 +684,7 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         Builtin::Range | Builtin::HttpJson | Builtin::HttpText | Builtin::HttpHtml => {
             Arity::Range(1, 3)
         }
-        Builtin::Input | Builtin::CryptoRandomHex => Arity::Range(0, 1),
+        Builtin::Input | Builtin::CryptoRandomHex | Builtin::EnvLoad => Arity::Range(0, 1),
         Builtin::Min | Builtin::Max => Arity::AtLeast(1),
     }
 }

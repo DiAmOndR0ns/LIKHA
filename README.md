@@ -22,6 +22,14 @@ cargo run -- check examples/v03_demo.src
 cargo run -- fmt --check examples/hello.src
 cargo run -- fmt examples/hello.src
 
+# Package management (reusable Likha libraries, local registry, cache & SHA-256 lockfile)
+cargo run -- init --lib my_math
+cargo run -- publish
+cargo run -- add my_math
+cargo run -- install --frozen
+cargo run -- update
+cargo run -- remove my_math
+
 # Start the Language Server (LSP) or Debug Adapter (DAP) over stdio
 cargo run -- lsp
 cargo run -- dap
@@ -83,7 +91,13 @@ cargo run -- ast examples/hello.src
 - `:reset` — clear all variables and functions in the current session
 - `:exit` or `:quit` — exit the REPL
 
-## Implemented v1.5.0 Features
+## Implemented v1.7.0 Features
+
+- **Runtime & Backend Hardening (`http.rs`, `database.rs`, `crypto.rs`, `logging.rs`, `DEPLOYMENT.md`):** concurrent multi-threaded HTTP socket I/O with bounded backpressure (`503`), request body/header size limits (`413`/`431`), socket read/write timeouts (`408`), security headers (`app.enable_security_headers()`), CRLF header sanitization, graceful shutdown (`app.stop()`), SQLite WAL + 5s `busy_timeout` + `db.checkpoint()` + atomic duplicate-checked migrations, strict JWT (`exp`/`nbf`/non-empty secret) + `crypto.constant_time_eq`, `.env` & secret helpers (`env_load`, `env_require`), and structured JSON/text `import logging` with automatic secret redaction.
+
+## Implemented v1.6.0 Features
+
+- **Package & Module Ecosystem (`package.rs`, `project.rs`, `loader.rs`, `lsp/analysis.rs`):** `likha.toml` `[dependencies]` (SemVer ranges `^`, `~`, `>=`, exact, path deps, registry deps) and `likha` engine compatibility rules, recursive transitive dependency resolution with conflict & cycle detection, local package cache (`~/.likha/cache/packages/`) and local registry (`likha publish`), deterministic `likha.lock` with cross-platform SHA-256 integrity verification, CLI commands (`likha add`, `remove`, `install [--frozen]`, `update`, `publish`, `init --lib`), and seamless `import <pkg> [as alias]` across Interpreter, VM, standalone `.exe`, and VS Code LSP.
 
 - **Formatter, LSP & DAP Tooling (`formatter.rs`, `lsp/`, `dap.rs`, `editors/vscode-likha/`):** canonical 4-space Likha formatter (`likha fmt [--check]` and VS Code `Shift+Alt+F`), zero-dependency LSP 3.17 server (`likha lsp` / `likha-lsp`) with real-time diagnostics, autocomplete, hover docs, go-to-definition, and signature help, Debug Adapter Protocol (`likha dap`) for VS Code `F5` breakpoints/stepping/stack/variables/watch evaluation, "Did you mean?" typo diagnostics across `sema` and `runtime`, automated extension tests (`node editors/vscode-likha/test/extension.test.js`), and zero-npm `.vsix` packaging (`scripts/package-vsix.ps1`).
 

@@ -13,6 +13,7 @@ use crate::diagnostic::suggest_similar;
 use crate::http::{self, HttpServerHandle};
 use crate::interpreter::RuntimeError;
 use crate::json;
+use crate::logging;
 use crate::value::{Builtin, ClassValue, Value};
 
 const MAX_RANGE_LEN: usize = 1_000_000;
@@ -411,6 +412,16 @@ pub fn get_property(
                 Builtin::DbMigrate,
                 "db.migrate",
             )),
+            "set_busy_timeout" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbSetBusyTimeout,
+                "db.set_busy_timeout",
+            )),
+            "checkpoint" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbCheckpoint,
+                "db.checkpoint",
+            )),
             _ => {
                 let hint = suggest_similar(
                     name,
@@ -426,6 +437,8 @@ pub fn get_property(
                         "close",
                         "is_open",
                         "last_insert_id",
+                        "set_busy_timeout",
+                        "checkpoint",
                     ],
                 )
                 .map(|s| format!(" Did you mean '{}'?", s))
@@ -498,6 +511,31 @@ pub fn get_property(
                 Builtin::HttpServerStart,
                 "server.start",
             )),
+            "set_max_body_size" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerSetMaxBodySize,
+                "server.set_max_body_size",
+            )),
+            "set_timeout" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerSetTimeout,
+                "server.set_timeout",
+            )),
+            "set_max_concurrent" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerSetMaxConcurrent,
+                "server.set_max_concurrent",
+            )),
+            "enable_security_headers" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerEnableSecurityHeaders,
+                "server.enable_security_headers",
+            )),
+            "stop" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerStop,
+                "server.stop",
+            )),
             _ => {
                 let hint = suggest_similar(
                     name,
@@ -512,8 +550,13 @@ pub fn get_property(
                         "after",
                         "not_found",
                         "enable_cors",
+                        "enable_security_headers",
+                        "set_max_body_size",
+                        "set_timeout",
+                        "set_max_concurrent",
                         "routes",
                         "start",
+                        "stop",
                     ],
                 )
                 .map(|s| format!(" Did you mean '{}'?", s))
@@ -1478,7 +1521,27 @@ pub fn call_builtin<W: Write>(
                         "jwt_verify".to_string(),
                         Value::Builtin(Builtin::CryptoJwtVerify),
                     );
+                    exports.insert(
+                        "constant_time_eq".to_string(),
+                        Value::Builtin(Builtin::CryptoConstantTimeEq),
+                    );
                     Ok(Value::new_module("crypto".to_string(), exports))
+                }
+                "logging" => {
+                    let mut exports = HashMap::new();
+                    exports.insert(
+                        "set_level".to_string(),
+                        Value::Builtin(Builtin::LogSetLevel),
+                    );
+                    exports.insert(
+                        "set_format".to_string(),
+                        Value::Builtin(Builtin::LogSetFormat),
+                    );
+                    exports.insert("debug".to_string(), Value::Builtin(Builtin::LogDebug));
+                    exports.insert("info".to_string(), Value::Builtin(Builtin::LogInfo));
+                    exports.insert("warn".to_string(), Value::Builtin(Builtin::LogWarn));
+                    exports.insert("error".to_string(), Value::Builtin(Builtin::LogError));
+                    Ok(Value::new_module("logging".to_string(), exports))
                 }
                 other => Err(err(format!("Unknown native module '{}'.", other))),
             }
@@ -1882,7 +1945,242 @@ pub fn call_builtin<W: Write>(
             let secret = expect_str_arg(&args[1], "crypto.jwt_verify", "secret", line, column)?;
             crypto::jwt_verify(token, secret, line, column)
         }
+        Builtin::CryptoConstantTimeEq => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "crypto.constant_time_eq() expects 2 arguments (a, b), got {}.",
+                    args.len()
+                )));
+            }
+            let a = expect_str_arg(&args[0], "crypto.constant_time_eq", "a", line, column)?;
+            let b = expect_str_arg(&args[1], "crypto.constant_time_eq", "b", line, column)?;
+            Ok(Value::Bool(crypto::constant_time_eq(
+                a.as_bytes(),
+                b.as_bytes(),
+            )))
+        }
+        Builtin::EnvRequire => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "env_require() expects 1 argument (name), got {}.",
+                    args.len()
+                )));
+            }
+            let name = expect_str_arg(&args[0], "env_require", "name", line, column)?;
+            match std::env::var(name) {
+                Ok(v) if !v.is_empty() => Ok(Value::String(v)),
+                _ => Err(err(format!(
+                    "Required environment variable '{}' is missing or empty.",
+                    name
+                ))),
+            }
+        }
+        Builtin::EnvLoad => {
+            if args.len() > 1 {
+                return Err(err(format!(
+                    "env_load() expects 0 or 1 argument ([path]), got {}.",
+                    args.len()
+                )));
+            }
+            let path_str = if args.is_empty() {
+                ".env"
+            } else {
+                expect_str_arg(&args[0], "env_load", "path", line, column)?
+            };
+            let content = fs::read_to_string(path_str).map_err(|e| {
+                err(format!("env_load() could not read '{}': {}", path_str, e))
+            })?;
+            let mut loaded = 0usize;
+            for raw_line in content.lines() {
+                let mut line_txt = raw_line.trim();
+                if line_txt.is_empty() || line_txt.starts_with('#') {
+                    continue;
+                }
+                if let Some(rest) = line_txt.strip_prefix("export ") {
+                    line_txt = rest.trim();
+                }
+                if let Some((raw_k, raw_v)) = line_txt.split_once('=') {
+                    let key = raw_k.trim();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let mut val = raw_v.trim().to_string();
+                    if val.len() >= 2
+                        && ((val.starts_with('"') && val.ends_with('"'))
+                            || (val.starts_with('\'') && val.ends_with('\'')))
+                    {
+                        val = val[1..val.len() - 1].to_string();
+                    }
+                    // Never overwrite already-configured deployment environment variables.
+                    if std::env::var_os(key).is_none() {
+                        std::env::set_var(key, val);
+                        loaded += 1;
+                    }
+                }
+            }
+            Ok(Value::Number(loaded as f64))
+        }
+        Builtin::DbSetBusyTimeout => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "db.set_busy_timeout() expects 1 argument (ms), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let db = match &args[0] {
+                Value::Database(d) => Rc::clone(d),
+                other => {
+                    return Err(err(format!(
+                        "db.set_busy_timeout() requires a Database receiver, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let ms = expect_int(&args[1], "db.set_busy_timeout", line, column)?;
+            if ms < 0 {
+                return Err(err("db.set_busy_timeout() ms must be >= 0.".to_string()));
+            }
+            db.set_busy_timeout(ms as u64, line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::DbCheckpoint => {
+            let db = extract_db_receiver_only(&args, "checkpoint", line, column)?;
+            db.checkpoint(line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::HttpServerSetMaxBodySize => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.set_max_body_size() expects 1 argument (bytes), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "set_max_body_size", line, column)?;
+            let bytes = expect_int(&args[1], "server.set_max_body_size", line, column)?;
+            if bytes < 1 {
+                return Err(err(
+                    "server.set_max_body_size() bytes must be >= 1.".to_string()
+                ));
+            }
+            server.set_max_body_size(bytes as usize);
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerSetTimeout => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.set_timeout() expects 1 argument (ms), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "set_timeout", line, column)?;
+            let ms = expect_int(&args[1], "server.set_timeout", line, column)?;
+            if ms < 50 {
+                return Err(err(
+                    "server.set_timeout() timeout must be >= 50 ms.".to_string()
+                ));
+            }
+            server.set_timeout_ms(ms as u64);
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerSetMaxConcurrent => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.set_max_concurrent() expects 1 argument (limit), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server =
+                extract_http_server_receiver(&args[0], "set_max_concurrent", line, column)?;
+            let limit = expect_int(&args[1], "server.set_max_concurrent", line, column)?;
+            if limit < 1 {
+                return Err(err(
+                    "server.set_max_concurrent() limit must be >= 1.".to_string()
+                ));
+            }
+            server.set_max_concurrent(limit as usize);
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerEnableSecurityHeaders => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "server.enable_security_headers() expects 0 arguments, got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(
+                &args[0],
+                "enable_security_headers",
+                line,
+                column,
+            )?;
+            server.enable_security_headers();
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerStop => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "server.stop() expects 0 arguments, got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "stop", line, column)?;
+            server.request_stop();
+            Ok(Value::Null)
+        }
+        Builtin::LogSetLevel => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "logging.set_level() expects 1 argument (level), got {}.",
+                    args.len()
+                )));
+            }
+            let lvl = expect_str_arg(&args[0], "logging.set_level", "level", line, column)?;
+            logging::set_level(lvl, line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::LogSetFormat => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "logging.set_format() expects 1 argument (format), got {}.",
+                    args.len()
+                )));
+            }
+            let fmt = expect_str_arg(&args[0], "logging.set_format", "format", line, column)?;
+            logging::set_format(fmt, line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::LogDebug => dispatch_log_builtin(logging::LEVEL_DEBUG, "debug", &args, output, line, column),
+        Builtin::LogInfo => dispatch_log_builtin(logging::LEVEL_INFO, "info", &args, output, line, column),
+        Builtin::LogWarn => dispatch_log_builtin(logging::LEVEL_WARN, "warn", &args, output, line, column),
+        Builtin::LogError => dispatch_log_builtin(logging::LEVEL_ERROR, "error", &args, output, line, column),
     }
+}
+
+fn dispatch_log_builtin(
+    level: u8,
+    name: &str,
+    args: &[Value],
+    output: &mut dyn Write,
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(RuntimeError {
+            message: format!(
+                "logging.{}() expects 1 or 2 arguments (message[, fields]), got {}.",
+                name,
+                args.len()
+            ),
+            line,
+            column,
+        });
+    }
+    let msg = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let fields = args.get(1);
+    logging::emit_log(level, &msg, fields, output, line, column)
 }
 
 fn expect_str_arg<'a>(

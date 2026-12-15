@@ -4,13 +4,43 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST_FILE: &str = "likha.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencySpec {
+    pub version: Option<String>,
+    pub path: Option<String>,
+    pub registry: Option<String>,
+}
+
+impl DependencySpec {
+    pub fn to_toml_value(&self) -> String {
+        if self.path.is_none() && self.registry.is_none() {
+            let ver = self.version.as_deref().unwrap_or("*");
+            return format!("\"{}\"", escape_toml_str(ver));
+        }
+        let mut parts = Vec::new();
+        if let Some(ref v) = self.version {
+            parts.push(format!("version = \"{}\"", escape_toml_str(v)));
+        }
+        if let Some(ref p) = self.path {
+            parts.push(format!("path = \"{}\"", escape_toml_str(p)));
+        }
+        if let Some(ref r) = self.registry {
+            parts.push(format!("registry = \"{}\"", escape_toml_str(r)));
+        }
+        format!("{{ {} }}", parts.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectManifest {
     pub name: String,
     pub version: String,
     pub entry: String,
+    pub likha_version: Option<String>,
+    pub description: Option<String>,
     pub host: String,
     pub port: u16,
     pub database_uri: String,
+    pub dependencies: Vec<(String, DependencySpec)>,
 }
 
 impl ProjectManifest {
@@ -24,13 +54,98 @@ impl ProjectManifest {
         Self::parse(&content).map(Some)
     }
 
+    /// Walks up parent directories from `start_dir` to locate the nearest directory containing `likha.toml`.
+    pub fn find_project_root(start_dir: &Path) -> Option<PathBuf> {
+        let mut cur = if start_dir.is_file() {
+            start_dir.parent()?.to_path_buf()
+        } else {
+            start_dir.to_path_buf()
+        };
+        if cur.as_os_str().is_empty() {
+            cur = PathBuf::from(".");
+        }
+        let mut current = fs::canonicalize(&cur).unwrap_or(cur);
+        loop {
+            if current.join(MANIFEST_FILE).is_file() {
+                return Some(current);
+            }
+            if !current.pop() {
+                return None;
+            }
+        }
+    }
+
+    pub fn set_dependency(&mut self, name: String, spec: DependencySpec) {
+        if let Some((_, existing)) = self.dependencies.iter_mut().find(|(n, _)| n == &name) {
+            *existing = spec;
+        } else {
+            self.dependencies.push((name, spec));
+        }
+    }
+
+    pub fn remove_dependency(&mut self, name: &str) -> bool {
+        let before = self.dependencies.len();
+        self.dependencies.retain(|(n, _)| n != name);
+        self.dependencies.len() != before
+    }
+
+    /// Rewrites only the `[dependencies]` section of `<dir>/likha.toml`, preserving
+    /// comments and all other sections cleanly.
+    pub fn write_dependencies_to_dir(
+        dir: &Path,
+        deps: &[(String, DependencySpec)],
+    ) -> Result<(), String> {
+        let path = dir.join(MANIFEST_FILE);
+        let original = fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read '{}': {}", path.display(), e))?;
+
+        let mut kept_lines: Vec<String> = Vec::new();
+        let mut in_deps = false;
+        for raw_line in original.replace("\r\n", "\n").split('\n') {
+            let trimmed = raw_line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                let sec = trimmed[1..trimmed.len() - 1].trim();
+                if sec == "dependencies" {
+                    in_deps = true;
+                    continue;
+                } else {
+                    in_deps = false;
+                }
+            }
+            if !in_deps {
+                kept_lines.push(raw_line.to_string());
+            }
+        }
+
+        while kept_lines.last().map_or(false, |l| l.trim().is_empty()) {
+            kept_lines.pop();
+        }
+
+        if !deps.is_empty() {
+            if !kept_lines.is_empty() {
+                kept_lines.push(String::new());
+            }
+            kept_lines.push("[dependencies]".to_string());
+            for (name, spec) in deps {
+                kept_lines.push(format!("{} = {}", name, spec.to_toml_value()));
+            }
+        }
+
+        let mut out = kept_lines.join("\n");
+        out.push('\n');
+        fs::write(&path, out).map_err(|e| format!("Could not write '{}': {}", path.display(), e))
+    }
+
     pub fn parse(content: &str) -> Result<Self, String> {
         let mut name = String::new();
         let mut version = "0.1.0".to_string();
         let mut entry = "src/main.src".to_string();
+        let mut likha_version: Option<String> = None;
+        let mut description: Option<String> = None;
         let mut host = "127.0.0.1".to_string();
         let mut port: u16 = 8080;
         let mut database_uri = "sqlite://data/app.db".to_string();
+        let mut dependencies: Vec<(String, DependencySpec)> = Vec::new();
 
         let mut section = String::new();
         for (idx, raw_line) in content.lines().enumerate() {
@@ -56,6 +171,10 @@ impl ProjectManifest {
                 ("package" | "", "name") => name = parse_toml_string(val, idx + 1)?,
                 ("package" | "", "version") => version = parse_toml_string(val, idx + 1)?,
                 ("package" | "", "entry") => entry = parse_toml_string(val, idx + 1)?,
+                ("package" | "", "likha") => likha_version = Some(parse_toml_string(val, idx + 1)?),
+                ("package" | "", "description") => {
+                    description = Some(parse_toml_string(val, idx + 1)?)
+                }
                 ("server", "host") => host = parse_toml_string(val, idx + 1)?,
                 ("server", "port") => {
                     port = val.trim_matches('"').parse::<u16>().map_err(|_| {
@@ -63,6 +182,24 @@ impl ProjectManifest {
                     })?;
                 }
                 ("database", "uri") => database_uri = parse_toml_string(val, idx + 1)?,
+                ("dependencies", dep_name) => {
+                    let clean_name = dep_name.trim_matches('"').to_string();
+                    if !is_valid_project_name(&clean_name) {
+                        return Err(format!(
+                            "Invalid dependency name '{}' on line {} of likha.toml.",
+                            clean_name,
+                            idx + 1
+                        ));
+                    }
+                    let spec = parse_dependency_spec(val, idx + 1)?;
+                    if let Some((_, existing)) =
+                        dependencies.iter_mut().find(|(n, _)| n == &clean_name)
+                    {
+                        *existing = spec;
+                    } else {
+                        dependencies.push((clean_name, spec));
+                    }
+                }
                 _ => {}
             }
         }
@@ -78,11 +215,106 @@ impl ProjectManifest {
             name,
             version,
             entry,
+            likha_version,
+            description,
             host,
             port,
             database_uri,
+            dependencies,
         })
     }
+}
+
+fn escape_toml_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn parse_dependency_spec(val: &str, line_num: usize) -> Result<DependencySpec, String> {
+    if val.starts_with('"') {
+        let ver = parse_toml_string(val, line_num)?;
+        return Ok(DependencySpec {
+            version: Some(ver),
+            path: None,
+            registry: None,
+        });
+    }
+    if val.starts_with('{') && val.ends_with('}') {
+        let inner = val[1..val.len() - 1].trim();
+        let mut version = None;
+        let mut path = None;
+        let mut registry = None;
+        for part in split_inline_table_pairs(inner) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some((k, v)) = trimmed.split_once('=') else {
+                return Err(format!(
+                    "Invalid inline dependency table on line {} of likha.toml: '{}'",
+                    line_num, trimmed
+                ));
+            };
+            let k = k.trim();
+            let v_str = parse_toml_string(v.trim(), line_num)?;
+            match k {
+                "version" => version = Some(v_str),
+                "path" => path = Some(v_str),
+                "registry" => registry = Some(v_str),
+                other => {
+                    return Err(format!(
+                        "Unknown dependency field '{}' on line {} of likha.toml (supported: version, path, registry).",
+                        other, line_num
+                    ));
+                }
+            }
+        }
+        if version.is_none() && path.is_none() {
+            return Err(format!(
+                "Dependency on line {} of likha.toml must specify 'version' or 'path'.",
+                line_num
+            ));
+        }
+        return Ok(DependencySpec {
+            version,
+            path,
+            registry,
+        });
+    }
+    Err(format!(
+        "Expected version string or inline table '{{ ... }}' for dependency on line {} of likha.toml, found '{}'.",
+        line_num, val
+    ))
+}
+
+fn split_inline_table_pairs(inner: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            cur.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+        } else if ch == ',' && !in_quotes {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur);
+    }
+    parts
 }
 
 fn strip_inline_comment(raw: &str) -> &str {
@@ -99,13 +331,92 @@ fn strip_inline_comment(raw: &str) -> &str {
 
 fn parse_toml_string(raw: &str, line_num: usize) -> Result<String, String> {
     if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        Ok(raw[1..raw.len() - 1].to_string())
+        let inner = &raw[1..raw.len() - 1];
+        Ok(inner.replace("\\\"", "\"").replace("\\\\", "\\"))
     } else {
         Err(format!(
             "Expected quoted string value on line {} of likha.toml, found '{}'.",
             line_num, raw
         ))
     }
+}
+
+/// Scaffolds a reusable Likha library package (`likha.toml` with `entry = "src/lib.src"`).
+pub fn init_library_project(
+    target_dir: &Path,
+    explicit_name: Option<&str>,
+) -> Result<InitSummary, String> {
+    let project_name = match explicit_name {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => target_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(str::to_string)
+            .unwrap_or_else(|| "likha-lib".to_string()),
+    };
+
+    if !is_valid_project_name(&project_name) {
+        return Err(format!(
+            "Invalid library name '{}'. Use letters, digits, '-' or '_'.",
+            project_name
+        ));
+    }
+
+    let manifest_path = target_dir.join(MANIFEST_FILE);
+    if manifest_path.exists() {
+        return Err(format!(
+            "Cannot initialize library: '{}' already exists.",
+            manifest_path.display()
+        ));
+    }
+
+    fs::create_dir_all(target_dir.join("src"))
+        .map_err(|e| format!("Could not create directory '{}': {}", target_dir.display(), e))?;
+
+    let manifest = format!(
+        "# Likha reusable library package\n\
+[package]\n\
+name = \"{name}\"\n\
+version = \"0.1.0\"\n\
+entry = \"src/lib.src\"\n\
+likha = \"^1.0.0\"\n\
+description = \"A reusable Likha library package.\"\n\
+\n\
+[dependencies]\n",
+        name = project_name
+    );
+
+    let lib_src = format!(
+        "# Public exports for the '{name}' Likha library.\n\
+\n\
+fn greet(who):\n\
+    return \"Hello from {name}, \" + str(who) + \"!\"\n\
+\n\
+fn version():\n\
+    return \"0.1.0\"\n",
+        name = project_name
+    );
+
+    let files = vec![
+        ("likha.toml", manifest),
+        ("src/lib.src", lib_src),
+        (".gitignore", ".likha/\n*.lbc\n*.ll\n*.exe\n".to_string()),
+    ];
+
+    let mut created_files = Vec::with_capacity(files.len());
+    for (rel, content) in files {
+        let full = target_dir.join(rel);
+        fs::write(&full, content)
+            .map_err(|e| format!("Could not write '{}': {}", full.display(), e))?;
+        created_files.push(rel.to_string());
+    }
+
+    Ok(InitSummary {
+        project_name,
+        root_dir: target_dir.to_path_buf(),
+        created_files,
+    })
 }
 
 #[derive(Debug)]
@@ -208,6 +519,7 @@ uri = "sqlite://data/{db_file}"
 
 fn template_gitignore() -> String {
     "\
+.likha/
 *.lbc
 *.ll
 *.exe
