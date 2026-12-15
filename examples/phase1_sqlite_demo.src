@@ -1,0 +1,80 @@
+# Likha Backend Roadmap — Phase 1: SQLite Database Connectivity Demo
+# Run with:
+#   likha run examples\phase1_sqlite_demo.src
+#   likha run --vm --release examples\phase1_sqlite_demo.src
+
+import database
+
+# Use "sqlite://students.db" for a persistent file on disk,
+# or "sqlite://:memory:" for a temporary in-memory database.
+let db = database.connect("sqlite://:memory:")
+print("Connected: " + str(db) + " (open=" + str(db.is_open()) + ")")
+
+db.execute("""
+    CREATE TABLE IF NOT EXISTS students (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        course TEXT NOT NULL,
+        gpa REAL NOT NULL
+    )
+""")
+
+# Parameterized INSERTs (safe against SQL injection)
+let r1 = db.execute(
+    "INSERT INTO students (name, course, gpa) VALUES (?, ?, ?)",
+    ["Romar", "BSIT", 1.25]
+)
+let r2 = db.execute(
+    "INSERT INTO students (name, course, gpa) VALUES (?, ?, ?)",
+    ["Maria", "BSCS", 1.15]
+)
+print("Inserted student IDs: " + str(r1["last_insert_id"]) + ", " + str(r2["last_insert_id"]))
+
+# Transaction with ROLLBACK (cancelled change)
+db.begin()
+db.execute(
+    "INSERT INTO students (name, course, gpa) VALUES (?, ?, ?)",
+    ["Ghost Student", "NONE", 5.0]
+)
+db.rollback()
+
+# Transaction with COMMIT
+db.begin()
+db.execute(
+    "INSERT INTO students (name, course, gpa) VALUES (?, ?, ?)",
+    ["Juan", "BSIS", 1.50]
+)
+db.commit()
+
+# UPDATE record
+let upd = db.execute(
+    "UPDATE students SET gpa = ? WHERE name = ?",
+    [1.10, "Romar"]
+)
+print("Updated rows: " + str(upd["changes"]))
+
+# Query single record
+let top = db.query_one("SELECT id, name, course, gpa FROM students WHERE name = ?", ["Romar"])
+print("Lookup Romar: " + top["name"] + " (" + top["course"] + ", GPA " + str(top["gpa"]) + ")")
+
+# Query all records
+let students = db.query("SELECT id, name, course, gpa FROM students ORDER BY id")
+print("All students (" + str(len(students)) + "):")
+for s in students:
+    print("  #" + str(s["id"]) + " " + s["name"] + " - " + s["course"] + " (GPA " + str(s["gpa"]) + ")")
+
+# DELETE record
+let del = db.execute("DELETE FROM students WHERE name = ?", ["Juan"])
+print("Deleted rows: " + str(del["changes"]))
+
+# Serialize query results straight to JSON
+let remaining = db.query("SELECT id, name, course, gpa FROM students ORDER BY id")
+print("JSON: " + json_stringify(remaining))
+
+# Close cleanly and verify error handling after close
+db.close()
+print("After close: open=" + str(db.is_open()))
+try:
+    db.query("SELECT 1")
+catch err:
+    print("Expected error on closed DB: " + err)

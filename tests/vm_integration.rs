@@ -220,3 +220,43 @@ fn vm_and_interpreter_report_matching_runtime_errors() {
         );
     }
 }
+
+#[test]
+fn vm_matches_interpreter_on_add_local_and_invoke_method_fast_paths() {
+    let src = "\
+fn test_add_local():
+    let total = 0
+    let s = \"\"
+    let a = [1]
+    let b = a
+    let i = 1
+    while i <= 4:
+        total += i
+        s += \"x\"
+        i += 1
+    a += [2]
+    print(total)
+    print(s)
+    print(a)
+    print(b)
+
+class Base:
+    fn init(self, n):
+        self.n = n
+        self.cb = fn(x): x * 10
+    fn bump(self, d):
+        self.n += d
+        return self.n
+
+class Child(Base):
+    fn bump(self, d):
+        return super.bump(d) + 100
+
+test_add_local()
+let c = Child(5)
+print(c.bump(3))
+print(c.cb(4))
+";
+    let out = assert_parity(src);
+    assert_eq!(out, "10\nxxxx\n[1, 2]\n[1]\n108\n40\n");
+}

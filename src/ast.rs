@@ -106,6 +106,7 @@ pub enum StmtKind {
     Import {
         path: String,
         alias: Option<String>,
+        is_native: bool,
     },
     Return {
         value: Option<Expr>,

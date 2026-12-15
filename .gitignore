@@ -10,6 +10,9 @@
 
 # Local demo runtime data
 examples/web_todo/todos.json
+*.db
+*.db-wal
+*.db-shm
 
 # OS / Editor files
 .DS_Store

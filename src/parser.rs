@@ -326,28 +326,38 @@ impl Parser {
 
     fn parse_import_statement(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance().clone();
-        let path_token = self.peek().clone();
-        let path = match path_token.kind {
+        let target_token = self.peek().clone();
+        let (path, is_native) = match target_token.kind {
             TokenKind::String(p) => {
                 self.advance();
-                p
+                (p, false)
+            }
+            TokenKind::Identifier(name) => {
+                self.advance();
+                (name, true)
             }
             _ => {
                 return Err(self.error_at(
-                    &path_token,
-                    "Expected string module path after 'import' (e.g. import \"utils.src\").",
+                    &target_token,
+                    "Expected module name or string path after 'import' (e.g. import database or import \"utils.src\").",
                 ))
             }
         };
         let alias = if self.check(&TokenKind::As) {
             self.advance();
             Some(self.expect_identifier("Expected module alias identifier after 'as'.")?)
+        } else if is_native {
+            Some(path.clone())
         } else {
             None
         };
         self.expect_statement_end("Expected newline after import statement.")?;
         Ok(Stmt::new(
-            StmtKind::Import { path, alias },
+            StmtKind::Import {
+                path,
+                alias,
+                is_native,
+            },
             kw.line,
             kw.column,
         ))

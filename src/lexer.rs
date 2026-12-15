@@ -243,6 +243,59 @@ impl Lexer {
     }
 
     fn string(&mut self, quote: char) {
+        // Support triple-quoted multiline strings ("""...""" or '''...''').
+        if self.peek() == Some(quote) && self.peek_next() == Some(quote) {
+            self.advance();
+            self.advance();
+            let mut value = String::new();
+            while let Some(ch) = self.peek() {
+                if ch == quote
+                    && self.peek_next() == Some(quote)
+                    && self.chars.get(self.current + 2) == Some(&quote)
+                {
+                    self.advance();
+                    self.advance();
+                    self.advance();
+                    self.add(TokenKind::String(value));
+                    return;
+                }
+                if ch == '\n' {
+                    self.advance();
+                    self.line += 1;
+                    self.column = 1;
+                    value.push('\n');
+                } else if ch == '\\' {
+                    self.advance();
+                    match self.peek() {
+                        Some('n') => { self.advance(); value.push('\n'); }
+                        Some('t') => { self.advance(); value.push('\t'); }
+                        Some('r') => { self.advance(); value.push('\r'); }
+                        Some('\\') => { self.advance(); value.push('\\'); }
+                        Some('"') => { self.advance(); value.push('"'); }
+                        Some('\'') => { self.advance(); value.push('\''); }
+                        Some('\n') => {
+                            self.advance();
+                            self.line += 1;
+                            self.column = 1;
+                        }
+                        None => break,
+                        Some(other) => {
+                            self.advance();
+                            self.error_at(
+                                self.line,
+                                self.column.saturating_sub(1),
+                                &format!("Unknown escape sequence '\\{}'.", other),
+                            );
+                        }
+                    }
+                } else {
+                    value.push(self.advance());
+                }
+            }
+            self.error("Unterminated multiline string literal.");
+            return;
+        }
+
         let mut value = String::new();
         while let Some(ch) = self.peek() {
             if ch == quote {
@@ -569,5 +622,19 @@ mod tests {
 
         let unexpected = Lexer::new("let x = @\n").scan_tokens().unwrap_err();
         assert!(unexpected.iter().any(|e| e.message.contains("Unexpected character '@'")));
+    }
+
+    #[test]
+    fn recognizes_triple_quoted_multiline_strings_and_empty_strings() {
+        let src = "let a = \"\"\nlet sql = \"\"\"\nSELECT *\nFROM students\n\"\"\"\n";
+        let tokens = Lexer::new(src).scan_tokens().unwrap();
+        let strings: Vec<&str> = tokens
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TokenKind::String(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strings, vec!["", "\nSELECT *\nFROM students\n"]);
     }
 }

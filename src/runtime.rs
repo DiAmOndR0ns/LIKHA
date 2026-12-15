@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -6,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::database::DatabaseHandle;
 use crate::interpreter::RuntimeError;
 use crate::json;
 use crate::value::{Builtin, ClassValue, Value};
@@ -340,6 +342,59 @@ pub fn get_property(
             line,
             column,
         }),
+        Value::Database(db) => match name {
+            "path" => Ok(Value::String(db.path.clone())),
+            "execute" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbExecute,
+                "db.execute",
+            )),
+            "query" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbQuery,
+                "db.query",
+            )),
+            "query_one" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbQueryOne,
+                "db.query_one",
+            )),
+            "begin" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbBegin,
+                "db.begin",
+            )),
+            "commit" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbCommit,
+                "db.commit",
+            )),
+            "rollback" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbRollback,
+                "db.rollback",
+            )),
+            "close" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbClose,
+                "db.close",
+            )),
+            "is_open" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbIsOpen,
+                "db.is_open",
+            )),
+            "last_insert_id" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbLastInsertId,
+                "db.last_insert_id",
+            )),
+            _ => Err(RuntimeError {
+                message: format!("Database connection has no property '{}'.", name),
+                line,
+                column,
+            }),
+        },
         other => Err(RuntimeError {
             message: format!(
                 "Cannot access property '{}' on value of type {}.",
@@ -361,13 +416,26 @@ pub fn set_property(
 ) -> Result<(), RuntimeError> {
     match object {
         Value::Instance(inst) => {
-            inst.fields.borrow_mut().insert(name.to_string(), value);
+            let mut fields = inst.fields.borrow_mut();
+            if let Some(existing) = fields.get_mut(name) {
+                *existing = value;
+            } else {
+                fields.insert(name.to_string(), value);
+            }
             Ok(())
         }
         Value::Module(module) => Err(RuntimeError {
             message: format!(
                 "Cannot assign property '{}' directly on immutable module '{}'.",
                 name, module.name
+            ),
+            line,
+            column,
+        }),
+        Value::Database(_) => Err(RuntimeError {
+            message: format!(
+                "Cannot assign property '{}' on Database connection.",
+                name
             ),
             line,
             column,
@@ -1205,7 +1273,189 @@ pub fn call_builtin<W: Write>(
         Builtin::HttpServe => Err(err(
             "http_serve() must be invoked through the Likha interpreter or VM.".to_string(),
         )),
+        Builtin::NativeModule => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "__native_module() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let mod_name = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(err(format!(
+                        "__native_module() expects a String module name, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            match mod_name {
+                "database" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("connect".to_string(), Value::Builtin(Builtin::DbConnect));
+                    Ok(Value::new_module("database".to_string(), exports))
+                }
+                other => Err(err(format!("Unknown native module '{}'.", other))),
+            }
+        }
+        Builtin::DbConnect => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "database.connect() expects 1 argument (connection URI or file path), got {}.",
+                    args.len()
+                )));
+            }
+            let target = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(err(format!(
+                        "database.connect() expects a String path/URI, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let handle = DatabaseHandle::connect(target, line, column)?;
+            Ok(Value::new_database(handle))
+        }
+        Builtin::DbExecute => {
+            let (db, sql, params) = extract_db_sql_args(&args, "execute", line, column)?;
+            db.execute(&sql, &params, line, column)
+        }
+        Builtin::DbQuery => {
+            let (db, sql, params) = extract_db_sql_args(&args, "query", line, column)?;
+            db.query(&sql, &params, line, column)
+        }
+        Builtin::DbQueryOne => {
+            let (db, sql, params) = extract_db_sql_args(&args, "query_one", line, column)?;
+            db.query_one(&sql, &params, line, column)
+        }
+        Builtin::DbBegin => {
+            let db = extract_db_receiver_only(&args, "begin", line, column)?;
+            db.begin(line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::DbCommit => {
+            let db = extract_db_receiver_only(&args, "commit", line, column)?;
+            db.commit(line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::DbRollback => {
+            let db = extract_db_receiver_only(&args, "rollback", line, column)?;
+            db.rollback(line, column)?;
+            Ok(Value::Null)
+        }
+        Builtin::DbClose => {
+            let db = extract_db_receiver_only(&args, "close", line, column)?;
+            db.close();
+            Ok(Value::Null)
+        }
+        Builtin::DbIsOpen => {
+            let db = extract_db_receiver_only(&args, "is_open", line, column)?;
+            Ok(Value::Bool(db.is_open()))
+        }
+        Builtin::DbLastInsertId => {
+            let db = extract_db_receiver_only(&args, "last_insert_id", line, column)?;
+            Ok(Value::Number(db.last_insert_id(line, column)?))
+        }
     }
+}
+
+fn extract_db_receiver_only(
+    args: &[Value],
+    method_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Rc<DatabaseHandle>, RuntimeError> {
+    if args.len() != 1 {
+        return Err(RuntimeError {
+            message: format!(
+                "db.{}() expects 0 arguments, got {}.",
+                method_name,
+                args.len().saturating_sub(1)
+            ),
+            line,
+            column,
+        });
+    }
+    match &args[0] {
+        Value::Database(db) => Ok(Rc::clone(db)),
+        other => Err(RuntimeError {
+            message: format!(
+                "db.{}() requires a Database receiver, found {}.",
+                method_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+fn extract_db_sql_args(
+    args: &[Value],
+    method_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<(Rc<DatabaseHandle>, String, Vec<Value>), RuntimeError> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(RuntimeError {
+            message: format!(
+                "db.{}() expects 1 or 2 arguments (sql[, params]), got {}.",
+                method_name,
+                args.len().saturating_sub(1)
+            ),
+            line,
+            column,
+        });
+    }
+    let db = match &args[0] {
+        Value::Database(db) => Rc::clone(db),
+        other => {
+            return Err(RuntimeError {
+                message: format!(
+                    "db.{}() requires a Database receiver, found {}.",
+                    method_name,
+                    other.type_name()
+                ),
+                line,
+                column,
+            })
+        }
+    };
+    let sql = match &args[1] {
+        Value::String(s) => s.clone(),
+        other => {
+            return Err(RuntimeError {
+                message: format!(
+                    "db.{}() expects a String SQL statement as first argument, found {}.",
+                    method_name,
+                    other.type_name()
+                ),
+                line,
+                column,
+            })
+        }
+    };
+    let params = if args.len() == 3 {
+        match &args[2] {
+            Value::List(items) => items.borrow().clone(),
+            Value::Tuple(items) => items.as_ref().clone(),
+            other => {
+                return Err(RuntimeError {
+                    message: format!(
+                        "db.{}() expects a List or Tuple of query parameters as second argument, found {}.",
+                        method_name,
+                        other.type_name()
+                    ),
+                    line,
+                    column,
+                })
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Ok((db, sql, params))
 }
 
 pub fn parse_http_serve_args(

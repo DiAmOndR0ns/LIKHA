@@ -318,6 +318,16 @@ impl Compiler {
                 Ok(())
             }
             StmtKind::CompoundAssign { name, op, value } => {
+                if *op == BinaryOp::Add {
+                    let frame_idx = self.frames.len() - 1;
+                    if let Some(slot) = self.resolve_local(frame_idx, name) {
+                        if !self.frames[frame_idx].locals[slot as usize].is_captured {
+                            self.compile_expr(value)?;
+                            self.emit(Instruction::AddLocal(slot), span);
+                            return Ok(());
+                        }
+                    }
+                }
                 self.emit_load_var(name, span);
                 self.compile_expr(value)?;
                 self.emit_binary_op(*op, span);
@@ -952,6 +962,21 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::GetProp { object, name } = &callee.kind {
+                    self.compile_expr(object)?;
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    let name_idx = self.add_name_constant(name);
+                    self.emit(
+                        Instruction::InvokeMethod {
+                            name_idx,
+                            argc: args.len() as u16,
+                        },
+                        span,
+                    );
+                    return Ok(());
+                }
                 self.compile_expr(callee)?;
                 for arg in args {
                     self.compile_expr(arg)?;

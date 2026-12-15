@@ -333,7 +333,21 @@ impl SemanticAnalyzer {
                 self.analyze_block_contents(catch_body);
                 self.pop_scope();
             }
-            StmtKind::Import { .. } => {}
+            StmtKind::Import {
+                path,
+                alias,
+                is_native,
+            } => {
+                if *is_native {
+                    let binding_name = alias.as_ref().unwrap_or(path).clone();
+                    self.define(
+                        binding_name,
+                        Binding {
+                            arity: Arity::Unknown,
+                        },
+                    );
+                }
+            }
             StmtKind::Return { value } => {
                 if self.fn_depth == 0 {
                     self.error(
@@ -591,7 +605,15 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::MakeDir
         | Builtin::DeleteFile
         | Builtin::Sleep
-        | Builtin::Shell => Arity::Exact(1),
+        | Builtin::Shell
+        | Builtin::NativeModule
+        | Builtin::DbConnect
+        | Builtin::DbBegin
+        | Builtin::DbCommit
+        | Builtin::DbRollback
+        | Builtin::DbClose
+        | Builtin::DbIsOpen
+        | Builtin::DbLastInsertId => Arity::Exact(1),
         Builtin::Push
         | Builtin::Remove
         | Builtin::Split
@@ -599,7 +621,11 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::WriteFile
         | Builtin::IsInstance => Arity::Exact(2),
         Builtin::Replace => Arity::Exact(3),
-        Builtin::Slice | Builtin::HttpServe => Arity::Range(2, 3),
+        Builtin::Slice
+        | Builtin::HttpServe
+        | Builtin::DbExecute
+        | Builtin::DbQuery
+        | Builtin::DbQueryOne => Arity::Range(2, 3),
         Builtin::Range => Arity::Range(1, 3),
         Builtin::Input => Arity::Range(0, 1),
         Builtin::Min | Builtin::Max => Arity::AtLeast(1),

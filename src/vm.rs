@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::rc::Rc;
 
@@ -14,10 +15,36 @@ use crate::value::{
 
 const MAX_VM_FRAMES: usize = 256;
 
+/// Fast non-cryptographic hasher (FxHash) for internal VM symbol lookups.
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        let mut h = self.hash;
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(K);
+        }
+        self.hash = h;
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
 struct CallFrame {
     closure: Rc<ClosureValue>,
     ip: usize,
     base: usize,
+    drop_to: usize,
     return_override: Option<Value>,
 }
 
@@ -31,7 +58,7 @@ struct TryHandler {
 pub struct Vm<W: Write = io::Stdout> {
     stack: Vec<Value>,
     frames: Vec<CallFrame>,
-    globals: HashMap<String, Value>,
+    globals: FastMap<String, Value>,
     open_upvalues: Vec<UpvalueRef>,
     try_handlers: Vec<TryHandler>,
     output: W,
@@ -56,8 +83,10 @@ impl<W: Write> Vm<W> {
     }
 
     pub fn with_io(input: Box<dyn BufRead>, output: W) -> Self {
-        let mut globals = HashMap::with_capacity(64);
-        for &builtin in Builtin::all() {
+        let builtins = Builtin::all();
+        let mut globals: FastMap<String, Value> =
+            HashMap::with_capacity_and_hasher(builtins.len() + 32, Default::default());
+        for &builtin in builtins {
             globals.insert(builtin.name().to_string(), Value::Builtin(builtin));
         }
 
@@ -92,6 +121,7 @@ impl<W: Write> Vm<W> {
             closure: main_closure,
             ip: 0,
             base: 0,
+            drop_to: 0,
             return_override: None,
         });
 
@@ -121,19 +151,28 @@ impl<W: Write> Vm<W> {
     }
 
     fn exec_until_trap(&mut self, target_depth: usize) -> Result<Value, RuntimeError> {
-        let mut frame_idx = self.frames.len() - 1;
-        let mut closure = Rc::clone(&self.frames[frame_idx].closure);
-        let mut base = self.frames[frame_idx].base;
-        let mut ip = self.frames[frame_idx].ip;
+        let mut active = Some(self.frames.pop().expect("active frame missing"));
+        let res = self.exec_loop(&mut active, target_depth);
+        if let Some(frame) = active {
+            self.frames.push(frame);
+        }
+        res
+    }
 
+    fn exec_loop(
+        &mut self,
+        active: &mut Option<CallFrame>,
+        target_depth: usize,
+    ) -> Result<Value, RuntimeError> {
         loop {
-            let cur_ip = ip;
-            let inst = closure.chunk.instructions[cur_ip];
-            ip += 1;
+            let frame = active.as_mut().expect("active frame missing");
+            let cur_ip = frame.ip;
+            let inst = frame.closure.chunk.instructions[cur_ip];
+            frame.ip = cur_ip + 1;
 
             match inst {
                 Instruction::LoadConst(idx) => {
-                    let val = match &closure.chunk.constants[idx as usize] {
+                    let val = match &frame.closure.chunk.constants[idx as usize] {
                         Constant::Number(n) => Value::Number(*n),
                         Constant::String(s) => Value::String(s.clone()),
                         Constant::Bool(b) => Value::Bool(*b),
@@ -150,7 +189,7 @@ impl<W: Write> Vm<W> {
                 Instruction::LoadFalse => self.stack.push(Value::Bool(false)),
                 Instruction::Pop => {
                     if self.stack.pop().is_none() {
-                        let (line, column) = span_at(&closure, cur_ip);
+                        let (line, column) = span_at(&frame.closure, cur_ip);
                         return Err(underflow_err(line, column));
                     }
                 }
@@ -162,7 +201,7 @@ impl<W: Write> Vm<W> {
                     let top = match self.stack.last() {
                         Some(v) => v.clone(),
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
@@ -171,7 +210,7 @@ impl<W: Write> Vm<W> {
                 Instruction::Dup2 => {
                     let len = self.stack.len();
                     if len < 2 {
-                        let (line, column) = span_at(&closure, cur_ip);
+                        let (line, column) = span_at(&frame.closure, cur_ip);
                         return Err(underflow_err(line, column));
                     }
                     let a = self.stack[len - 2].clone();
@@ -180,21 +219,21 @@ impl<W: Write> Vm<W> {
                     self.stack.push(b);
                 }
                 Instruction::LoadLocal(slot) => {
-                    let val = self.stack[base + slot as usize].clone();
+                    let val = self.stack[frame.base + slot as usize].clone();
                     self.stack.push(val);
                 }
                 Instruction::StoreLocal(slot) => {
                     let val = match self.stack.pop() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
-                    self.stack[base + slot as usize] = val;
+                    self.stack[frame.base + slot as usize] = val;
                 }
                 Instruction::LoadUpvalue(idx) => {
-                    let uv = &closure.upvalues[idx as usize];
+                    let uv = &frame.closure.upvalues[idx as usize];
                     let val = match &*uv.borrow() {
                         UpvalueState::Open(stack_idx) => self.stack[*stack_idx].clone(),
                         UpvalueState::Closed(v) => v.clone(),
@@ -205,11 +244,11 @@ impl<W: Write> Vm<W> {
                     let val = match self.stack.pop() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
-                    let uv = &closure.upvalues[idx as usize];
+                    let uv = &frame.closure.upvalues[idx as usize];
                     let mut state = uv.borrow_mut();
                     match &mut *state {
                         UpvalueState::Open(stack_idx) => self.stack[*stack_idx] = val,
@@ -221,44 +260,49 @@ impl<W: Write> Vm<W> {
                     self.close_upvalues_from(top_idx);
                     self.stack.pop();
                 }
+
+                // --- Fast FxHashMap globals ---
                 Instruction::DefineGlobal(idx) => {
-                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let name = expect_const_name(&frame.closure.chunk.constants[idx as usize]);
                     let val = match self.stack.pop() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
-                            return Err(underflow_err(line, column));
-                        }
-                    };
-                    self.globals.insert(name.to_string(), val);
-                }
-                Instruction::LoadGlobal(idx) => {
-                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
-                    match self.globals.get(name) {
-                        Some(val) => self.stack.push(val.clone()),
-                        None => {
-                            let (line, column) = span_at(&closure, cur_ip);
-                            return Err(RuntimeError {
-                                message: format!("Undefined variable '{}'.", name),
-                                line,
-                                column,
-                            });
-                        }
-                    }
-                }
-                Instruction::StoreGlobal(idx) => {
-                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
-                    let val = match self.stack.pop() {
-                        Some(v) => v,
-                        None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
                     if let Some(slot) = self.globals.get_mut(name) {
                         *slot = val;
                     } else {
-                        let (line, column) = span_at(&closure, cur_ip);
+                        self.globals.insert(name.to_string(), val);
+                    }
+                }
+                Instruction::LoadGlobal(idx) => {
+                    let name = expect_const_name(&frame.closure.chunk.constants[idx as usize]);
+                    if let Some(val) = self.globals.get(name) {
+                        self.stack.push(val.clone());
+                    } else {
+                        let (line, column) = span_at(&frame.closure, cur_ip);
+                        return Err(RuntimeError {
+                            message: format!("Undefined variable '{}'.", name),
+                            line,
+                            column,
+                        });
+                    }
+                }
+                Instruction::StoreGlobal(idx) => {
+                    let name = expect_const_name(&frame.closure.chunk.constants[idx as usize]);
+                    let val = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    if let Some(slot) = self.globals.get_mut(name) {
+                        *slot = val;
+                    } else {
+                        let (line, column) = span_at(&frame.closure, cur_ip);
                         return Err(RuntimeError {
                             message: format!("Undefined variable '{}'.", name),
                             line,
@@ -267,7 +311,32 @@ impl<W: Write> Vm<W> {
                     }
                 }
 
-                // --- Hot-path inlined numeric arithmetic & comparisons ---
+                // --- Hot-path inlined numeric arithmetic, in-place +=, & comparisons ---
+                Instruction::AddLocal(slot) => {
+                    let rhs = match self.stack.pop() {
+                        Some(v) => v,
+                        None => {
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            return Err(underflow_err(line, column));
+                        }
+                    };
+                    let target_idx = frame.base + slot as usize;
+                    match (&mut self.stack[target_idx], rhs) {
+                        (Value::Number(a), Value::Number(b)) => {
+                            *a += b;
+                        }
+                        (Value::String(a), Value::String(b)) => {
+                            a.push_str(&b);
+                        }
+                        (slot_ref, rhs_val) => {
+                            let lhs_val = std::mem::replace(slot_ref, Value::Null);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            let res =
+                                runtime::eval_binary(BinaryOp::Add, lhs_val, rhs_val, line, column)?;
+                            self.stack[target_idx] = res;
+                        }
+                    }
+                }
                 Instruction::Add => {
                     let len = self.stack.len();
                     if len >= 2 {
@@ -279,7 +348,7 @@ impl<W: Write> Vm<W> {
                             }
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Add, line, column)?;
                 }
                 Instruction::Sub => {
@@ -293,7 +362,7 @@ impl<W: Write> Vm<W> {
                             }
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Sub, line, column)?;
                 }
                 Instruction::Mul => {
@@ -307,7 +376,7 @@ impl<W: Write> Vm<W> {
                             }
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Mul, line, column)?;
                 }
                 Instruction::Div => {
@@ -323,7 +392,7 @@ impl<W: Write> Vm<W> {
                             }
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Div, line, column)?;
                 }
                 Instruction::Mod => {
@@ -339,7 +408,7 @@ impl<W: Write> Vm<W> {
                             }
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Mod, line, column)?;
                 }
                 Instruction::Equal => {
@@ -354,7 +423,7 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::EqualEqual, line, column)?;
                 }
                 Instruction::NotEqual => {
@@ -369,7 +438,7 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::BangEqual, line, column)?;
                 }
                 Instruction::Less => {
@@ -384,7 +453,7 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Less, line, column)?;
                 }
                 Instruction::LessEqual => {
@@ -399,7 +468,7 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::LessEqual, line, column)?;
                 }
                 Instruction::Greater => {
@@ -414,7 +483,7 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::Greater, line, column)?;
                 }
                 Instruction::GreaterEqual => {
@@ -429,11 +498,11 @@ impl<W: Write> Vm<W> {
                             continue;
                         }
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::GreaterEqual, line, column)?;
                 }
                 Instruction::In => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     self.binary_op(BinaryOp::In, line, column)?;
                 }
                 Instruction::Negate => {
@@ -441,7 +510,7 @@ impl<W: Write> Vm<W> {
                         *n = -*n;
                         continue;
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let val = self.pop(line, column)?;
                     let res = runtime::eval_unary(UnaryOp::Negate, val, line, column)?;
                     self.stack.push(res);
@@ -451,7 +520,7 @@ impl<W: Write> Vm<W> {
                         *top = Value::Bool(!top.is_truthy());
                         continue;
                     }
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     return Err(underflow_err(line, column));
                 }
 
@@ -463,7 +532,7 @@ impl<W: Write> Vm<W> {
                     self.stack.push(Value::new_list(items));
                 }
                 Instruction::BuildDict(n) => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let n = n as usize;
                     let start = self.stack.len() - (n * 2);
                     let flat: Vec<Value> = self.stack.drain(start..).collect();
@@ -492,29 +561,29 @@ impl<W: Write> Vm<W> {
                     self.stack.push(Value::new_dict(entries));
                 }
                 Instruction::GetIndex => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let index = self.pop(line, column)?;
                     let target = self.pop(line, column)?;
                     let val = runtime::get_index(target, index, line, column)?;
                     self.stack.push(val);
                 }
                 Instruction::SetIndex => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let value = self.pop(line, column)?;
                     let index = self.pop(line, column)?;
                     let target = self.pop(line, column)?;
                     runtime::set_index(target, index, value, line, column)?;
                 }
                 Instruction::GetProp(idx) => {
-                    let (line, column) = span_at(&closure, cur_ip);
-                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
+                    let name = expect_const_name(&frame.closure.chunk.constants[idx as usize]);
                     let obj = self.pop(line, column)?;
                     let val = runtime::get_property(obj, name, line, column)?;
                     self.stack.push(val);
                 }
                 Instruction::SetProp(idx) => {
-                    let (line, column) = span_at(&closure, cur_ip);
-                    let name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
+                    let name = expect_const_name(&frame.closure.chunk.constants[idx as usize]);
                     let value = self.pop(line, column)?;
                     let obj = self.pop(line, column)?;
                     runtime::set_property(obj, name, value, line, column)?;
@@ -526,54 +595,54 @@ impl<W: Write> Vm<W> {
                     self.stack.push(Value::new_tuple(items));
                 }
                 Instruction::Unpack(n) => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let seq = self.pop(line, column)?;
                     let items = runtime::unpack_sequence(seq, n as usize, line, column)?;
                     self.stack.extend(items);
                 }
 
-                // --- Control flow & iteration (direct register IP updates) ---
+                // --- Control flow & iteration ---
                 Instruction::Jump(target) => {
-                    ip = target as usize;
+                    frame.ip = target as usize;
                 }
                 Instruction::JumpIfFalse(target) => {
                     let cond = match self.stack.pop() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
                     if !cond.is_truthy() {
-                        ip = target as usize;
+                        frame.ip = target as usize;
                     }
                 }
                 Instruction::JumpIfFalsePeek(target) => {
                     let cond = match self.stack.last() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
                     if !cond.is_truthy() {
-                        ip = target as usize;
+                        frame.ip = target as usize;
                     }
                 }
                 Instruction::JumpIfTruePeek(target) => {
                     let cond = match self.stack.last() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
                     if cond.is_truthy() {
-                        ip = target as usize;
+                        frame.ip = target as usize;
                     }
                 }
                 Instruction::MakeIter => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let iterable = self.pop(line, column)?;
                     let items = runtime::make_iterable_items(iterable, line, column)?;
                     self.stack.push(Value::new_list(items));
@@ -583,12 +652,12 @@ impl<W: Write> Vm<W> {
                     idx_slot,
                     exit_target,
                 } => {
-                    let idx_pos = base + idx_slot as usize;
+                    let idx_pos = frame.base + idx_slot as usize;
                     let idx = match &self.stack[idx_pos] {
                         Value::Number(n) => *n as usize,
                         _ => 0,
                     };
-                    let next_item = match &self.stack[base + list_slot as usize] {
+                    let next_item = match &self.stack[frame.base + list_slot as usize] {
                         Value::List(items) => items.borrow().get(idx).cloned(),
                         _ => None,
                     };
@@ -600,16 +669,16 @@ impl<W: Write> Vm<W> {
                         }
                         self.stack.push(item);
                     } else {
-                        ip = exit_target as usize;
+                        frame.ip = exit_target as usize;
                     }
                 }
 
-                // --- Closures, calls, classes, modules & returns ---
+                // --- Closures, zero-clone-return calls & zero-alloc method invocation ---
                 Instruction::Closure(idx) => {
-                    let func_chunk = match &closure.chunk.constants[idx as usize] {
+                    let func_chunk = match &frame.closure.chunk.constants[idx as usize] {
                         Constant::Function(c) => Rc::clone(c),
                         _ => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(RuntimeError {
                                 message:
                                     "Corrupt bytecode: expected Function constant for CLOSURE."
@@ -622,9 +691,9 @@ impl<W: Write> Vm<W> {
                     let mut captured = Vec::with_capacity(func_chunk.upvalues.len());
                     for uv in &func_chunk.upvalues {
                         if uv.is_local {
-                            captured.push(self.capture_upvalue(base + uv.index as usize));
+                            captured.push(self.capture_upvalue(frame.base + uv.index as usize));
                         } else {
-                            captured.push(Rc::clone(&closure.upvalues[uv.index as usize]));
+                            captured.push(Rc::clone(&frame.closure.upvalues[uv.index as usize]));
                         }
                     }
                     self.stack.push(Value::new_closure(ClosureValue {
@@ -633,24 +702,110 @@ impl<W: Write> Vm<W> {
                     }));
                 }
                 Instruction::Call(argc) => {
-                    self.frames[frame_idx].ip = ip;
-                    let (line, column) = span_at(&closure, cur_ip);
-                    self.dispatch_call(argc as usize, line, column)?;
-                    let new_top = self.frames.len() - 1;
-                    if new_top != frame_idx {
-                        frame_idx = new_top;
-                        closure = Rc::clone(&self.frames[frame_idx].closure);
-                        base = self.frames[frame_idx].base;
-                        ip = self.frames[frame_idx].ip;
+                    let argc = argc as usize;
+                    let callee_idx = self.stack.len() - argc - 1;
+                    // Fast path: direct Likha Closure call (pure move of caller frame, 1 Rc::clone total).
+                    if let Value::Closure(callee_closure) = &self.stack[callee_idx] {
+                        if argc == callee_closure.chunk.arity as usize
+                            && self.frames.len() + 1 < MAX_VM_FRAMES
+                        {
+                            let old_frame = std::mem::replace(
+                                frame,
+                                CallFrame {
+                                    closure: Rc::clone(callee_closure),
+                                    ip: 0,
+                                    base: callee_idx + 1,
+                                    drop_to: callee_idx,
+                                    return_override: None,
+                                },
+                            );
+                            self.frames.push(old_frame);
+                            continue;
+                        }
                     }
+                    let (line, column) = span_at(&frame.closure, cur_ip);
+                    self.frames.push(active.take().unwrap());
+                    self.dispatch_call(argc, line, column)?;
+                    *active = Some(self.frames.pop().expect("active frame missing"));
+                }
+                Instruction::InvokeMethod { name_idx, argc } => {
+                    let argc = argc as usize;
+                    let recv_idx = self.stack.len() - argc - 1;
+                    let name = expect_const_name(&frame.closure.chunk.constants[name_idx as usize]);
+
+                    let mut fast_method: Option<Rc<ClosureValue>> = None;
+                    let mut field_override: Option<Value> = None;
+
+                    if let Value::Instance(inst) = &self.stack[recv_idx] {
+                        if let Some(fval) = inst.fields.borrow().get(name) {
+                            field_override = Some(fval.clone());
+                        } else if let Some(Value::Closure(m_closure)) =
+                            inst.class.find_method(name)
+                        {
+                            fast_method = Some(m_closure);
+                        }
+                    }
+
+                    if let Some(method_closure) = fast_method {
+                        let new_argc = argc + 1;
+                        if new_argc != method_closure.chunk.arity as usize {
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            return Err(RuntimeError {
+                                message: format!(
+                                    "Method '{}' expects {} argument(s), got {}.",
+                                    name,
+                                    method_closure.chunk.arity.saturating_sub(1),
+                                    argc
+                                ),
+                                line,
+                                column,
+                            });
+                        }
+                        if self.frames.len() + 1 >= MAX_VM_FRAMES {
+                            let (line, column) = span_at(&frame.closure, cur_ip);
+                            return Err(RuntimeError {
+                                message: format!(
+                                    "Maximum call depth ({}) exceeded while calling '{}'.",
+                                    MAX_VM_FRAMES, name
+                                ),
+                                line,
+                                column,
+                            });
+                        }
+                        let old_frame = std::mem::replace(
+                            frame,
+                            CallFrame {
+                                closure: method_closure,
+                                ip: 0,
+                                base: recv_idx,
+                                drop_to: recv_idx,
+                                return_override: None,
+                            },
+                        );
+                        self.frames.push(old_frame);
+                        continue;
+                    }
+
+                    let (line, column) = span_at(&frame.closure, cur_ip);
+                    let callee_val = if let Some(fval) = field_override {
+                        fval
+                    } else {
+                        let recv = self.stack[recv_idx].clone();
+                        runtime::get_property(recv, name, line, column)?
+                    };
+                    self.stack[recv_idx] = callee_val;
+                    self.frames.push(active.take().unwrap());
+                    self.dispatch_call(argc, line, column)?;
+                    *active = Some(self.frames.pop().expect("active frame missing"));
                 }
                 Instruction::BuildModule {
                     name_idx,
                     export_count,
                 } => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let mod_name =
-                        expect_const_name(&closure.chunk.constants[name_idx as usize]).to_string();
+                        expect_const_name(&frame.closure.chunk.constants[name_idx as usize])
+                            .to_string();
                     let count = export_count as usize;
                     let start = self.stack.len() - (count * 2);
                     let flat: Vec<Value> = self.stack.drain(start..).collect();
@@ -678,9 +833,10 @@ impl<W: Write> Vm<W> {
                     method_count,
                     has_super,
                 } => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let class_name =
-                        expect_const_name(&closure.chunk.constants[name_idx as usize]).to_string();
+                        expect_const_name(&frame.closure.chunk.constants[name_idx as usize])
+                            .to_string();
                     let count = method_count as usize;
                     let pair_start = self.stack.len() - (count * 2);
                     let flat: Vec<Value> = self.stack.drain(pair_start..).collect();
@@ -727,8 +883,9 @@ impl<W: Write> Vm<W> {
                     }));
                 }
                 Instruction::GetSuper(idx) => {
-                    let (line, column) = span_at(&closure, cur_ip);
-                    let method_name = expect_const_name(&closure.chunk.constants[idx as usize]);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
+                    let method_name =
+                        expect_const_name(&frame.closure.chunk.constants[idx as usize]);
                     let superclass = self.pop(line, column)?;
                     let receiver = self.pop(line, column)?;
                     let bound = runtime::get_super_method(
@@ -744,32 +901,31 @@ impl<W: Write> Vm<W> {
                     let ret_val = match self.stack.pop() {
                         Some(v) => v,
                         None => {
-                            let (line, column) = span_at(&closure, cur_ip);
+                            let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(underflow_err(line, column));
                         }
                     };
-                    let finished = self.frames.pop().expect("call frame underflow");
-                    self.close_upvalues_from(finished.base);
-                    let final_val = finished.return_override.unwrap_or(ret_val);
+                    let finished_base = frame.base;
+                    let finished_drop_to = frame.drop_to;
+                    let finished_override = frame.return_override.take();
+                    self.close_upvalues_from(finished_base);
+                    let final_val = finished_override.unwrap_or(ret_val);
                     if self.frames.len() == target_depth {
                         if target_depth == 0 {
                             self.stack.clear();
                         } else {
-                            self.stack.truncate(finished.base - 1);
+                            self.stack.truncate(finished_drop_to);
                         }
+                        active.take();
                         return Ok(final_val);
                     }
-                    // Drop locals, arguments, and the callee slot at `finished.base - 1`.
-                    self.stack.truncate(finished.base - 1);
+                    self.stack.truncate(finished_drop_to);
                     self.stack.push(final_val);
-                    frame_idx = self.frames.len() - 1;
-                    closure = Rc::clone(&self.frames[frame_idx].closure);
-                    base = self.frames[frame_idx].base;
-                    ip = self.frames[frame_idx].ip;
+                    *frame = self.frames.pop().expect("caller frame missing");
                 }
                 Instruction::PushTry(target) => {
                     self.try_handlers.push(TryHandler {
-                        frame_index: frame_idx,
+                        frame_index: self.frames.len(),
                         catch_ip: target as usize,
                         stack_depth: self.stack.len(),
                     });
@@ -778,7 +934,7 @@ impl<W: Write> Vm<W> {
                     self.try_handlers.pop();
                 }
                 Instruction::Print => {
-                    let (line, column) = span_at(&closure, cur_ip);
+                    let (line, column) = span_at(&frame.closure, cur_ip);
                     let val = self.pop(line, column)?;
                     writeln!(self.output, "{}", val).map_err(|err| RuntimeError {
                         message: format!("Failed to write output: {}", err),
@@ -846,6 +1002,7 @@ impl<W: Write> Vm<W> {
                     closure: callee_closure,
                     ip: 0,
                     base: callee_idx + 1,
+                    drop_to: callee_idx,
                     return_override: None,
                 });
             }
@@ -893,8 +1050,24 @@ impl<W: Write> Vm<W> {
                     closure: method_closure,
                     ip: 0,
                     base: callee_idx + 1,
+                    drop_to: callee_idx,
                     return_override: None,
                 });
+            }
+            Value::NativeBoundMethod(nbm) => {
+                let mut full_args = Vec::with_capacity(argc + 1);
+                full_args.push(nbm.receiver.clone());
+                full_args.extend(self.stack.drain(callee_idx + 1..));
+                self.stack.pop(); // pop callee
+                let res = runtime::call_builtin(
+                    nbm.builtin,
+                    full_args,
+                    &mut *self.input,
+                    &mut self.output,
+                    line,
+                    column,
+                )?;
+                self.stack.push(res);
             }
             Value::Class(class) => {
                 let inst = Rc::new(InstanceValue::new(Rc::clone(&class)));
@@ -943,6 +1116,7 @@ impl<W: Write> Vm<W> {
                         closure: init_closure,
                         ip: 0,
                         base: callee_idx + 1,
+                        drop_to: callee_idx,
                         return_override: Some(Value::Instance(inst)),
                     });
                 } else {

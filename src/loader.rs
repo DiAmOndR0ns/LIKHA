@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{Expr, ExprKind, Literal, Program, Stmt, StmtKind};
 use crate::diagnostic::{format_lex_error, format_parse_error};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
@@ -87,7 +87,49 @@ fn resolve_stmts(
 ) -> Result<(), LoadError> {
     for stmt in stmts {
         match stmt.kind {
-            StmtKind::Import { path, alias: None } => {
+            StmtKind::Import {
+                path,
+                alias,
+                is_native: true,
+            } => {
+                if !is_supported_native_module(&path) {
+                    return Err(LoadError {
+                        message: format!(
+                            "[line {}, column {}] Unknown native module '{}'. Available native modules: database.",
+                            stmt.line, stmt.column, path
+                        ),
+                    });
+                }
+                let binding_name = alias.unwrap_or_else(|| path.clone());
+                out.push(Stmt::new(
+                    StmtKind::Let {
+                        name: binding_name,
+                        value: Expr::new(
+                            ExprKind::Call {
+                                callee: Box::new(Expr::new(
+                                    ExprKind::Identifier("__native_module".to_string()),
+                                    stmt.line,
+                                    stmt.column,
+                                )),
+                                args: vec![Expr::new(
+                                    ExprKind::Literal(Literal::String(path)),
+                                    stmt.line,
+                                    stmt.column,
+                                )],
+                            },
+                            stmt.line,
+                            stmt.column,
+                        ),
+                    },
+                    stmt.line,
+                    stmt.column,
+                ));
+            }
+            StmtKind::Import {
+                path,
+                alias: None,
+                is_native: false,
+            } => {
                 let target_path = resolve_module_path(base_dir, &path);
                 let canonical = canonical_or_owned(&target_path);
 
@@ -121,6 +163,7 @@ fn resolve_stmts(
             StmtKind::Import {
                 path,
                 alias: Some(alias),
+                is_native: false,
             } => {
                 let target_path = resolve_module_path(base_dir, &path);
                 let canonical = canonical_or_owned(&target_path);
@@ -316,4 +359,8 @@ fn resolve_module_path(base_dir: &Path, raw: &str) -> PathBuf {
 
 fn canonical_or_owned(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn is_supported_native_module(name: &str) -> bool {
+    matches!(name, "database")
 }

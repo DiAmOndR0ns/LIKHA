@@ -733,6 +733,19 @@ impl<W: Write> Interpreter<W> {
                     }),
                 }
             }
+            Value::NativeBoundMethod(nbm) => {
+                let mut full_args = Vec::with_capacity(arg_values.len() + 1);
+                full_args.push(nbm.receiver.clone());
+                full_args.extend(arg_values);
+                runtime::call_builtin(
+                    nbm.builtin,
+                    full_args,
+                    &mut *self.input,
+                    &mut self.output,
+                    line,
+                    column,
+                )
+            }
             Value::Class(class) => {
                 let inst = Rc::new(InstanceValue::new(Rc::clone(&class)));
                 if let Some(init_method) = class.find_method("init") {

@@ -5,6 +5,7 @@ edition = "2021"
 description = "Likha — a Filipino-inspired, dynamically typed general-purpose programming language."
 
 [dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

@@ -86,6 +86,7 @@ pub enum Instruction {
     Mod,
     Negate,
     Not,
+    AddLocal(u16),
 
     // Comparison & membership
     Equal,
@@ -131,6 +132,10 @@ pub enum Instruction {
     BuildModule {
         name_idx: u16,
         export_count: u16,
+    },
+    InvokeMethod {
+        name_idx: u16,
+        argc: u16,
     },
 
     // Error handling & I/O
@@ -320,7 +325,8 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
             | Instruction::SetProp(idx)
             | Instruction::GetSuper(idx)
             | Instruction::BuildClass { name_idx: idx, .. }
-            | Instruction::BuildModule { name_idx: idx, .. } => match chunk.constants.get(idx as usize) {
+            | Instruction::BuildModule { name_idx: idx, .. }
+            | Instruction::InvokeMethod { name_idx: idx, .. } => match chunk.constants.get(idx as usize) {
                 Some(Constant::String(_)) => {}
                 _ => {
                     return Err(BytecodeError::ValidationError(format!(
@@ -484,6 +490,10 @@ fn encode_instruction(inst: Instruction, out: &mut Vec<u8>) {
         Instruction::Mod => out.push(0x24),
         Instruction::Negate => out.push(0x25),
         Instruction::Not => out.push(0x26),
+        Instruction::AddLocal(slot) => {
+            out.push(0x27);
+            out.extend_from_slice(&slot.to_le_bytes());
+        }
         Instruction::Equal => out.push(0x30),
         Instruction::NotEqual => out.push(0x31),
         Instruction::Less => out.push(0x32),
@@ -574,6 +584,11 @@ fn encode_instruction(inst: Instruction, out: &mut Vec<u8>) {
             out.push(0x65);
             out.extend_from_slice(&name_idx.to_le_bytes());
             out.extend_from_slice(&export_count.to_le_bytes());
+        }
+        Instruction::InvokeMethod { name_idx, argc } => {
+            out.push(0x66);
+            out.extend_from_slice(&name_idx.to_le_bytes());
+            out.extend_from_slice(&argc.to_le_bytes());
         }
         Instruction::PushTry(t) => {
             out.push(0x70);
@@ -734,6 +749,7 @@ fn decode_instruction(reader: &mut ByteReader<'_>) -> Result<Instruction, Byteco
         0x24 => Instruction::Mod,
         0x25 => Instruction::Negate,
         0x26 => Instruction::Not,
+        0x27 => Instruction::AddLocal(reader.read_u16()?),
         0x30 => Instruction::Equal,
         0x31 => Instruction::NotEqual,
         0x32 => Instruction::Less,
@@ -785,6 +801,10 @@ fn decode_instruction(reader: &mut ByteReader<'_>) -> Result<Instruction, Byteco
         0x65 => Instruction::BuildModule {
             name_idx: reader.read_u16()?,
             export_count: reader.read_u16()?,
+        },
+        0x66 => Instruction::InvokeMethod {
+            name_idx: reader.read_u16()?,
+            argc: reader.read_u16()?,
         },
         0x70 => Instruction::PushTry(reader.read_u32()?),
         0x71 => Instruction::PopTry,
@@ -877,6 +897,7 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
         Instruction::Mod => "MOD".to_string(),
         Instruction::Negate => "NEGATE".to_string(),
         Instruction::Not => "NOT".to_string(),
+        Instruction::AddLocal(slot) => format!("ADD_LOCAL        {}", slot),
         Instruction::Equal => "EQUAL".to_string(),
         Instruction::NotEqual => "NOT_EQUAL".to_string(),
         Instruction::Less => "LESS".to_string(),
@@ -926,6 +947,11 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
             "BUILD_MODULE     {} (exports={})",
             const_label(name_idx),
             export_count
+        ),
+        Instruction::InvokeMethod { name_idx, argc } => format!(
+            "INVOKE_METHOD    {} (argc={})",
+            const_label(name_idx),
+            argc
         ),
         Instruction::PushTry(t) => format!("PUSH_TRY         -> {:04}", t),
         Instruction::PopTry => "POP_TRY".to_string(),

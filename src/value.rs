@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::ast::Stmt;
 use crate::bytecode::FunctionChunk;
+use crate::database::DatabaseHandle;
 use crate::environment::EnvRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,17 @@ pub enum Builtin {
     Sleep,
     Shell,
     HttpServe,
+    NativeModule,
+    DbConnect,
+    DbExecute,
+    DbQuery,
+    DbQueryOne,
+    DbBegin,
+    DbCommit,
+    DbRollback,
+    DbClose,
+    DbIsOpen,
+    DbLastInsertId,
 }
 
 impl Builtin {
@@ -96,6 +108,17 @@ impl Builtin {
             Builtin::Sleep => "sleep",
             Builtin::Shell => "shell",
             Builtin::HttpServe => "http_serve",
+            Builtin::NativeModule => "__native_module",
+            Builtin::DbConnect => "database.connect",
+            Builtin::DbExecute => "db.execute",
+            Builtin::DbQuery => "db.query",
+            Builtin::DbQueryOne => "db.query_one",
+            Builtin::DbBegin => "db.begin",
+            Builtin::DbCommit => "db.commit",
+            Builtin::DbRollback => "db.rollback",
+            Builtin::DbClose => "db.close",
+            Builtin::DbIsOpen => "db.is_open",
+            Builtin::DbLastInsertId => "db.last_insert_id",
         }
     }
 
@@ -142,6 +165,7 @@ impl Builtin {
             Builtin::Sleep,
             Builtin::Shell,
             Builtin::HttpServe,
+            Builtin::NativeModule,
         ]
     }
 }
@@ -306,6 +330,25 @@ impl PartialEq for ModuleValue {
     }
 }
 
+#[derive(Clone)]
+pub struct NativeBoundMethodValue {
+    pub receiver: Value,
+    pub builtin: Builtin,
+    pub name: String,
+}
+
+impl fmt::Debug for NativeBoundMethodValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<native method {}>", self.name)
+    }
+}
+
+impl PartialEq for NativeBoundMethodValue {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Number(f64),
@@ -320,7 +363,9 @@ pub enum Value {
     Class(Rc<ClassValue>),
     Instance(Rc<InstanceValue>),
     BoundMethod(Rc<BoundMethodValue>),
+    NativeBoundMethod(Rc<NativeBoundMethodValue>),
     Module(Rc<ModuleValue>),
+    Database(Rc<DatabaseHandle>),
     Builtin(Builtin),
 }
 
@@ -350,7 +395,9 @@ impl PartialEq for Value {
             (Value::Class(a), Value::Class(b)) => Rc::ptr_eq(a, b),
             (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),
             (Value::BoundMethod(a), Value::BoundMethod(b)) => a == b,
+            (Value::NativeBoundMethod(a), Value::NativeBoundMethod(b)) => Rc::ptr_eq(a, b),
             (Value::Module(a), Value::Module(b)) => Rc::ptr_eq(a, b),
+            (Value::Database(a), Value::Database(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }
@@ -398,6 +445,18 @@ impl Value {
         Value::Module(Rc::new(ModuleValue { name, exports }))
     }
 
+    pub fn new_database(handle: DatabaseHandle) -> Self {
+        Value::Database(Rc::new(handle))
+    }
+
+    pub fn new_native_bound_method(receiver: Value, builtin: Builtin, name: impl Into<String>) -> Self {
+        Value::NativeBoundMethod(Rc::new(NativeBoundMethodValue {
+            receiver,
+            builtin,
+            name: name.into(),
+        }))
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Number(_) => "Number",
@@ -410,8 +469,9 @@ impl Value {
             Value::Function(_) | Value::Closure(_) => "Function",
             Value::Class(_) => "Class",
             Value::Instance(_) => "Instance",
-            Value::BoundMethod(_) => "BoundMethod",
+            Value::BoundMethod(_) | Value::NativeBoundMethod(_) => "BoundMethod",
             Value::Module(_) => "Module",
+            Value::Database(_) => "Database",
             Value::Builtin(_) => "Builtin",
         }
     }
@@ -425,11 +485,13 @@ impl Value {
             Value::List(items) => !items.borrow().is_empty(),
             Value::Tuple(items) => !items.is_empty(),
             Value::Dict(entries) => !entries.borrow().is_empty(),
+            Value::Database(db) => db.is_open(),
             Value::Function(_)
             | Value::Closure(_)
             | Value::Class(_)
             | Value::Instance(_)
             | Value::BoundMethod(_)
+            | Value::NativeBoundMethod(_)
             | Value::Module(_)
             | Value::Builtin(_) => true,
         }
@@ -487,7 +549,12 @@ impl fmt::Display for Value {
             Value::BoundMethod(bm) => {
                 write!(f, "<bound method {}.{}>", bm.receiver.class.name, bm.name)
             }
+            Value::NativeBoundMethod(nbm) => write!(f, "<native method {}>", nbm.name),
             Value::Module(m) => write!(f, "<module {}>", m.name),
+            Value::Database(db) => {
+                let state = if db.is_open() { "open" } else { "closed" };
+                write!(f, "<database sqlite:{} ({})>", db.path, state)
+            }
             Value::Builtin(builtin) => write!(f, "<builtin {}>", builtin.name()),
         }
     }

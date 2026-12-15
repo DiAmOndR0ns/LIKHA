@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod bytecode;
 pub mod compiler;
+pub mod database;
 pub mod diagnostic;
 pub mod environment;
 pub mod http;
