@@ -38,6 +38,7 @@ pub struct SemanticAnalyzer {
     scopes: Vec<HashMap<String, Binding>>,
     fn_depth: usize,
     loop_depth: usize,
+    class_has_super: Vec<bool>,
     errors: Vec<SemanticError>,
 }
 
@@ -57,6 +58,7 @@ impl SemanticAnalyzer {
             scopes: vec![global],
             fn_depth: 0,
             loop_depth: 0,
+            class_has_super: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -71,16 +73,27 @@ impl SemanticAnalyzer {
     }
 
     fn analyze_block_contents(&mut self, statements: &[Stmt]) {
-        // Pre-register function declarations in this scope so self-recursion and
-        // mutual recursion validate cleanly.
+        // Pre-register function and class declarations in this scope so self-recursion,
+        // mutual recursion, and recursive classes (like tree nodes) validate cleanly.
         for stmt in statements {
-            if let StmtKind::FnDecl { name, params, .. } = &stmt.kind {
-                self.define(
-                    name.clone(),
-                    Binding {
-                        arity: Arity::Exact(params.len()),
-                    },
-                );
+            match &stmt.kind {
+                StmtKind::FnDecl { name, params, .. } => {
+                    self.define(
+                        name.clone(),
+                        Binding {
+                            arity: Arity::Exact(params.len()),
+                        },
+                    );
+                }
+                StmtKind::ClassDecl { name, .. } => {
+                    self.define(
+                        name.clone(),
+                        Binding {
+                            arity: Arity::Unknown,
+                        },
+                    );
+                }
+                _ => {}
             }
         }
 
@@ -100,6 +113,17 @@ impl SemanticAnalyzer {
                     _ => Arity::Unknown,
                 };
                 self.define(name.clone(), Binding { arity });
+            }
+            StmtKind::LetDestructure { names, value } => {
+                self.analyze_expr(value);
+                for name in names {
+                    self.define(
+                        name.clone(),
+                        Binding {
+                            arity: Arity::Unknown,
+                        },
+                    );
+                }
             }
             StmtKind::Assign { name, value } => {
                 self.analyze_expr(value);
@@ -142,6 +166,11 @@ impl SemanticAnalyzer {
             } => {
                 self.analyze_expr(target);
                 self.analyze_expr(index);
+                self.analyze_expr(value);
+            }
+            StmtKind::PropAssign { object, value, .. }
+            | StmtKind::PropCompoundAssign { object, value, .. } => {
+                self.analyze_expr(object);
                 self.analyze_expr(value);
             }
             StmtKind::Print { value } => {
@@ -189,6 +218,26 @@ impl SemanticAnalyzer {
                 self.pop_scope();
                 self.loop_depth -= 1;
             }
+            StmtKind::ForDestructure {
+                vars,
+                iterable,
+                body,
+            } => {
+                self.analyze_expr(iterable);
+                self.loop_depth += 1;
+                self.push_scope();
+                for var in vars {
+                    self.define(
+                        var.clone(),
+                        Binding {
+                            arity: Arity::Unknown,
+                        },
+                    );
+                }
+                self.analyze_block_contents(body);
+                self.pop_scope();
+                self.loop_depth -= 1;
+            }
             StmtKind::FnDecl { name, params, body } => {
                 self.define(
                     name.clone(),
@@ -208,6 +257,60 @@ impl SemanticAnalyzer {
 
                 self.fn_depth -= 1;
                 self.loop_depth = saved_loop_depth;
+            }
+            StmtKind::ClassDecl {
+                name,
+                superclass,
+                methods,
+            } => {
+                if let Some(parent) = superclass {
+                    if parent == name {
+                        self.error(
+                            stmt.line,
+                            stmt.column,
+                            format!("Class '{}' cannot inherit from itself.", name),
+                        );
+                    } else if self.lookup(parent).is_none() {
+                        self.error(
+                            stmt.line,
+                            stmt.column,
+                            format!("Undefined superclass '{}'.", parent),
+                        );
+                    }
+                }
+
+                self.define(
+                    name.clone(),
+                    Binding {
+                        arity: Arity::Unknown,
+                    },
+                );
+
+                self.class_has_super.push(superclass.is_some());
+                for method in methods {
+                    if method.params.is_empty() {
+                        self.error(
+                            method.line,
+                            method.column,
+                            format!(
+                                "Method '{}.{}' must accept at least one receiver parameter (e.g. 'self').",
+                                name, method.name
+                            ),
+                        );
+                    }
+                    let saved_loop_depth = self.loop_depth;
+                    self.loop_depth = 0;
+                    self.fn_depth += 1;
+
+                    self.push_scope();
+                    self.define_params(&method.params, method.line, method.column);
+                    self.analyze_block_contents(&method.body);
+                    self.pop_scope();
+
+                    self.fn_depth -= 1;
+                    self.loop_depth = saved_loop_depth;
+                }
+                self.class_has_super.pop();
             }
             StmtKind::TryCatch {
                 try_body,
@@ -230,6 +333,7 @@ impl SemanticAnalyzer {
                 self.analyze_block_contents(catch_body);
                 self.pop_scope();
             }
+            StmtKind::Import { .. } => {}
             StmtKind::Return { value } => {
                 if self.fn_depth == 0 {
                     self.error(
@@ -278,7 +382,7 @@ impl SemanticAnalyzer {
                     );
                 }
             }
-            ExprKind::List(elements) => {
+            ExprKind::List(elements) | ExprKind::Tuple(elements) => {
                 for elem in elements {
                     self.analyze_expr(elem);
                 }
@@ -312,6 +416,31 @@ impl SemanticAnalyzer {
             ExprKind::Index { target, index } => {
                 self.analyze_expr(target);
                 self.analyze_expr(index);
+            }
+            ExprKind::GetProp { object, .. } => {
+                self.analyze_expr(object);
+            }
+            ExprKind::SuperProp { .. } => match self.class_has_super.last().copied() {
+                Some(true) => {}
+                Some(false) => {
+                    self.error(
+                        expr.line,
+                        expr.column,
+                        "Cannot use 'super' in a class with no superclass.".to_string(),
+                    );
+                }
+                None => {
+                    self.error(
+                        expr.line,
+                        expr.column,
+                        "Cannot use 'super' outside of a class.".to_string(),
+                    );
+                }
+            },
+            ExprKind::MakeModule { exports, .. } => {
+                for (_, val_expr) in exports {
+                    self.analyze_expr(val_expr);
+                }
             }
             ExprKind::Call { callee, args } => {
                 self.analyze_expr(callee);
@@ -437,6 +566,7 @@ impl Default for SemanticAnalyzer {
 
 fn builtin_arity(builtin: Builtin) -> Arity {
     match builtin {
+        Builtin::Args | Builtin::Cwd | Builtin::TimeMs => Arity::Exact(0),
         Builtin::Len
         | Builtin::Str
         | Builtin::Num
@@ -444,8 +574,32 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::Pop
         | Builtin::Keys
         | Builtin::Values
-        | Builtin::Abs => Arity::Exact(1),
-        Builtin::Push | Builtin::Remove | Builtin::Split | Builtin::Join => Arity::Exact(2),
+        | Builtin::Abs
+        | Builtin::ReadFile
+        | Builtin::FileExists
+        | Builtin::EnvGet
+        | Builtin::Trim
+        | Builtin::Upper
+        | Builtin::Lower
+        | Builtin::Items
+        | Builtin::Enumerate
+        | Builtin::Tuple
+        | Builtin::List
+        | Builtin::JsonParse
+        | Builtin::JsonStringify
+        | Builtin::ListDir
+        | Builtin::MakeDir
+        | Builtin::DeleteFile
+        | Builtin::Sleep
+        | Builtin::Shell => Arity::Exact(1),
+        Builtin::Push
+        | Builtin::Remove
+        | Builtin::Split
+        | Builtin::Join
+        | Builtin::WriteFile
+        | Builtin::IsInstance => Arity::Exact(2),
+        Builtin::Replace => Arity::Exact(3),
+        Builtin::Slice | Builtin::HttpServe => Arity::Range(2, 3),
         Builtin::Range => Arity::Range(1, 3),
         Builtin::Input => Arity::Range(0, 1),
         Builtin::Min | Builtin::Max => Arity::AtLeast(1),

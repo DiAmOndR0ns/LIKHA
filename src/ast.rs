@@ -17,9 +17,22 @@ impl Stmt {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct MethodDecl {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+    pub column: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Let {
         name: String,
+        value: Expr,
+    },
+    LetDestructure {
+        names: Vec<String>,
         value: Expr,
     },
     Assign {
@@ -42,6 +55,17 @@ pub enum StmtKind {
         op: BinaryOp,
         value: Expr,
     },
+    PropAssign {
+        object: Expr,
+        name: String,
+        value: Expr,
+    },
+    PropCompoundAssign {
+        object: Expr,
+        name: String,
+        op: BinaryOp,
+        value: Expr,
+    },
     Print {
         value: Expr,
     },
@@ -59,15 +83,29 @@ pub enum StmtKind {
         iterable: Expr,
         body: Vec<Stmt>,
     },
+    ForDestructure {
+        vars: Vec<String>,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
     FnDecl {
         name: String,
         params: Vec<String>,
         body: Vec<Stmt>,
     },
+    ClassDecl {
+        name: String,
+        superclass: Option<String>,
+        methods: Vec<MethodDecl>,
+    },
     TryCatch {
         try_body: Vec<Stmt>,
         error_var: Option<String>,
         catch_body: Vec<Stmt>,
+    },
+    Import {
+        path: String,
+        alias: Option<String>,
     },
     Return {
         value: Option<Expr>,
@@ -95,6 +133,7 @@ pub enum ExprKind {
     Literal(Literal),
     Identifier(String),
     List(Vec<Expr>),
+    Tuple(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
     Lambda {
         params: Vec<String>,
@@ -121,6 +160,17 @@ pub enum ExprKind {
     Index {
         target: Box<Expr>,
         index: Box<Expr>,
+    },
+    GetProp {
+        object: Box<Expr>,
+        name: String,
+    },
+    SuperProp {
+        method: String,
+    },
+    MakeModule {
+        name: String,
+        exports: Vec<(String, Expr)>,
     },
 }
 

@@ -1,0 +1,90 @@
+# Likha v0.9.0 Demo: Native OOP (class, self, super, inheritance) + Binary Search Tree
+
+class TreeNode:
+    fn init(self, value):
+        self.value = value
+        self.left = null
+        self.right = null
+
+    fn insert(self, val):
+        if val < self.value:
+            if self.left == null:
+                self.left = TreeNode(val)
+            else:
+                self.left.insert(val)
+        elif val > self.value:
+            if self.right == null:
+                self.right = TreeNode(val)
+            else:
+                self.right.insert(val)
+
+    fn contains(self, val):
+        if val == self.value:
+            return true
+        elif val < self.value:
+            if self.left == null:
+                return false
+            return self.left.contains(val)
+        else:
+            if self.right == null:
+                return false
+            return self.right.contains(val)
+
+    fn inorder(self, out):
+        if self.left != null:
+            self.left.inorder(out)
+        push(out, self.value)
+        if self.right != null:
+            self.right.inorder(out)
+
+class BinarySearchTree:
+    fn init(self):
+        self.root = null
+        self.size = 0
+
+    fn add(self, val):
+        if self.root == null:
+            self.root = TreeNode(val)
+        else:
+            self.root.insert(val)
+        self.size += 1
+
+    fn has(self, val):
+        if self.root == null:
+            return false
+        return self.root.contains(val)
+
+    fn sorted(self):
+        let result = []
+        if self.root != null:
+            self.root.inorder(result)
+        return result
+
+let bst = BinarySearchTree()
+for n in [50, 30, 70, 20, 40, 60, 80]:
+    bst.add(n)
+
+print("BST size: " + str(bst.size))
+print("BST inorder: " + str(bst.sorted()))
+print("has(40): " + str(bst.has(40)) + ", has(99): " + str(bst.has(99)))
+
+# Inheritance + super + is_instance
+class Person:
+    fn init(self, name, age):
+        self.name = name
+        self.age = age
+
+    fn describe(self):
+        return self.name + " (" + str(self.age) + ")"
+
+class Student(Person):
+    fn init(self, name, age, major):
+        super.init(name, age)
+        self.major = major
+
+    fn describe(self):
+        return super.describe() + " - " + self.major
+
+let s = Student("Romar", 22, "CS")
+print(s.describe())
+print("is Student: " + str(is_instance(s, Student)) + ", is Person: " + str(is_instance(s, Person)))

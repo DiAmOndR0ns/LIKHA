@@ -2,7 +2,7 @@
 pub enum TokenKind {
     // Single-character punctuation.
     LeftParen, RightParen, LeftBracket, RightBracket, LeftBrace, RightBrace,
-    Comma, Colon,
+    Comma, Colon, Dot,
     Plus, Minus, Star, Slash, Percent,
 
     // One- or two-character operators.
@@ -16,8 +16,8 @@ pub enum TokenKind {
     String(String),
 
     // Keywords.
-    Let, Fn, Return, If, Elif, Else, While, For, In, Break, Continue,
-    Try, Catch, And, Or, True, False, Null, Print,
+    Let, Fn, Class, Super, Return, If, Elif, Else, While, For, In, Break, Continue,
+    Try, Catch, Import, As, And, Or, True, False, Null, Print,
 
     // Layout and file termination.
     Newline, Indent, Dedent, Eof,

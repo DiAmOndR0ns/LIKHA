@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
-use likha::{ast, bytecode, compiler, diagnostic, interpreter, lexer, parser, repl, sema, token, vm};
+use likha::target::{EmitKind, Target};
+use likha::{
+    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, native, parser, repl,
+    sema, token, vm,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,10 +58,18 @@ fn sema_or_exit(program: &ast::Program, source: &str, path: &str) {
     }
 }
 
+fn load_program_or_exit(path: &str) -> (String, ast::Program) {
+    match loader::load_file_with_imports(Path::new(path)) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("{}", error);
+            process::exit(1);
+        }
+    }
+}
+
 fn check_file(path: &str) {
-    let source = read_source(path);
-    let tokens = lex_or_exit(&source, path);
-    let program = parse_or_exit(tokens, &source, path);
+    let (source, program) = load_program_or_exit(path);
     sema_or_exit(&program, &source, path);
     println!("OK: '{}' passed syntax and semantic checks.", path);
 }
@@ -85,19 +97,18 @@ fn run_lbc_file(path: &str) {
 }
 
 fn run_src_on_vm(path: &str, optimize: bool) {
-    let source = read_source(path);
-    let tokens = lex_or_exit(&source, path);
-    let program = parse_or_exit(tokens, &source, path);
-    let module = match compiler::Compiler::new(compiler::CompileOptions { optimize }).compile(&program) {
-        Ok(m) => m,
-        Err(error) => {
-            eprintln!(
-                "{}",
-                diagnostic::format_compile_error(&source, Some(path), &error)
-            );
-            process::exit(1);
-        }
-    };
+    let (source, program) = load_program_or_exit(path);
+    let module =
+        match compiler::Compiler::new(compiler::CompileOptions { optimize }).compile(&program) {
+            Ok(m) => m,
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    diagnostic::format_compile_error(&source, Some(path), &error)
+                );
+                process::exit(1);
+            }
+        };
     let mut machine = vm::Vm::new();
     if let Err(error) = machine.run(&module) {
         eprintln!(
@@ -114,9 +125,7 @@ fn run_file(path: &str) {
         return;
     }
 
-    let source = read_source(path);
-    let tokens = lex_or_exit(&source, path);
-    let program = parse_or_exit(tokens, &source, path);
+    let (source, program) = load_program_or_exit(path);
     let mut interp = interpreter::Interpreter::new();
     if let Err(error) = interp.execute(&program) {
         eprintln!(
@@ -127,9 +136,24 @@ fn run_file(path: &str) {
     }
 }
 
-fn default_lbc_path(input_path: &str) -> PathBuf {
+fn default_output_path(input_path: &str, emit: EmitKind, target: Target) -> PathBuf {
     let mut path = PathBuf::from(input_path);
-    path.set_extension("lbc");
+    match emit {
+        EmitKind::Lbc => {
+            path.set_extension("lbc");
+        }
+        EmitKind::LlvmIr => {
+            path.set_extension("ll");
+        }
+        EmitKind::Exe | EmitKind::LlvmExe => {
+            let ext = target.exe_extension();
+            if ext.is_empty() {
+                path.set_extension("");
+            } else {
+                path.set_extension(ext);
+            }
+        }
+    }
     path
 }
 
@@ -137,6 +161,8 @@ fn build_command(args: &[&str]) {
     let mut input_path: Option<&str> = None;
     let mut output_path: Option<PathBuf> = None;
     let mut optimize = false;
+    let mut emit = EmitKind::Lbc;
+    let mut target: Option<Target> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -149,6 +175,34 @@ fn build_command(args: &[&str]) {
                     process::exit(1);
                 }
                 output_path = Some(PathBuf::from(args[i]));
+            }
+            "--emit" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected emit kind after '--emit' (lbc, exe, ll, llvm-exe).");
+                    process::exit(1);
+                }
+                emit = match EmitKind::parse(args[i]) {
+                    Ok(kind) => kind,
+                    Err(msg) => {
+                        eprintln!("{}", msg);
+                        process::exit(1);
+                    }
+                };
+            }
+            "--target" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Expected target triple after '--target'.");
+                    process::exit(1);
+                }
+                target = match Target::parse(args[i]) {
+                    Ok(t) => Some(t),
+                    Err(msg) => {
+                        eprintln!("{}", msg);
+                        process::exit(1);
+                    }
+                };
             }
             flag if flag.starts_with('-') => {
                 eprintln!("Unknown build flag '{}'.", flag);
@@ -168,47 +222,149 @@ fn build_command(args: &[&str]) {
     let path = match input_path {
         Some(p) => p,
         None => {
-            eprintln!("Usage: likha build <file.src> [--release] [-o <output.lbc>]");
+            eprintln!("Usage: likha build <file.src> [--emit lbc|exe|ll|llvm-exe] [--target <triple>] [--release] [-o <output>]");
             process::exit(1);
         }
     };
 
-    let source = read_source(path);
-    let tokens = lex_or_exit(&source, path);
-    let program = parse_or_exit(tokens, &source, path);
+    let resolved_target = target.unwrap_or(match emit {
+        EmitKind::Lbc => Target::LbcVm,
+        EmitKind::Exe | EmitKind::LlvmIr | EmitKind::LlvmExe => Target::host(),
+    });
+
+    let (source, program) = load_program_or_exit(path);
     sema_or_exit(&program, &source, path);
 
-    let module = match compiler::Compiler::new(compiler::CompileOptions { optimize }).compile(&program) {
-        Ok(module) => module,
-        Err(error) => {
-            eprintln!(
-                "{}",
-                diagnostic::format_compile_error(&source, Some(path), &error)
+    let out_file = output_path.unwrap_or_else(|| default_output_path(path, emit, resolved_target));
+
+    match emit {
+        EmitKind::Lbc => {
+            let module = match compiler::Compiler::new(compiler::CompileOptions { optimize })
+                .compile(&program)
+            {
+                Ok(module) => module,
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        diagnostic::format_compile_error(&source, Some(path), &error)
+                    );
+                    process::exit(1);
+                }
+            };
+            let encoded = module.encode();
+            if let Err(error) = fs::write(&out_file, &encoded) {
+                eprintln!("Could not write '{}': {}", out_file.display(), error);
+                process::exit(1);
+            }
+            println!(
+                "Built '{}' ({} bytes, {} mode, target {}).",
+                out_file.display(),
+                encoded.len(),
+                if optimize { "release" } else { "debug" },
+                resolved_target
             );
-            process::exit(1);
         }
-    };
-
-    let encoded = module.encode();
-    let out_file = output_path.unwrap_or_else(|| default_lbc_path(path));
-    if let Err(error) = fs::write(&out_file, &encoded) {
-        eprintln!("Could not write '{}': {}", out_file.display(), error);
-        process::exit(1);
+        EmitKind::Exe => {
+            let host = Target::host();
+            if resolved_target != Target::LbcVm && resolved_target != host {
+                eprintln!(
+                    "Standalone '--emit exe' currently builds for the host target ({}).\nFor cross-target output ({}), use '--emit ll --target {}' or build on a {} runner.",
+                    host, resolved_target, resolved_target, resolved_target
+                );
+                process::exit(1);
+            }
+            let module = match compiler::Compiler::new(compiler::CompileOptions { optimize })
+                .compile(&program)
+            {
+                Ok(module) => module,
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        diagnostic::format_compile_error(&source, Some(path), &error)
+                    );
+                    process::exit(1);
+                }
+            };
+            let host_exe = match env::current_exe() {
+                Ok(exe) => exe,
+                Err(error) => {
+                    eprintln!("Could not locate Likha runtime executable: {}", error);
+                    process::exit(1);
+                }
+            };
+            match native::build_standalone_executable(&host_exe, &module, &out_file) {
+                Ok(size) => println!(
+                    "Built standalone native executable '{}' ({} bytes, {} mode, target {}).",
+                    out_file.display(),
+                    size,
+                    if optimize { "release" } else { "debug" },
+                    host
+                ),
+                Err(error) => {
+                    eprintln!("{}", error);
+                    process::exit(1);
+                }
+            }
+        }
+        EmitKind::LlvmIr => {
+            let ir = match llvm_ir::LlvmEmitter::new(resolved_target, path).emit_program(&program)
+            {
+                Ok(ir) => ir,
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        diagnostic::format_llvm_error(&source, Some(path), &error)
+                    );
+                    process::exit(1);
+                }
+            };
+            if let Err(error) = fs::write(&out_file, &ir) {
+                eprintln!("Could not write '{}': {}", out_file.display(), error);
+                process::exit(1);
+            }
+            println!(
+                "Emitted LLVM IR '{}' ({} bytes, target {}).",
+                out_file.display(),
+                ir.len(),
+                resolved_target
+            );
+        }
+        EmitKind::LlvmExe => {
+            let ir = match llvm_ir::LlvmEmitter::new(resolved_target, path).emit_program(&program)
+            {
+                Ok(ir) => ir,
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        diagnostic::format_llvm_error(&source, Some(path), &error)
+                    );
+                    process::exit(1);
+                }
+            };
+            let mut ll_path = out_file.clone();
+            ll_path.set_extension("ll");
+            if let Err(error) = fs::write(&ll_path, &ir) {
+                eprintln!("Could not write '{}': {}", ll_path.display(), error);
+                process::exit(1);
+            }
+            if let Err(error) =
+                llvm_ir::compile_ll_with_clang(&ll_path, &out_file, resolved_target, optimize)
+            {
+                eprintln!("{}", error);
+                process::exit(1);
+            }
+            println!(
+                "Compiled LLVM native executable '{}' (via clang, target {}).",
+                out_file.display(),
+                resolved_target
+            );
+        }
     }
-
-    println!(
-        "Built '{}' ({} bytes, {} mode).",
-        out_file.display(),
-        encoded.len(),
-        if optimize { "release" } else { "debug" }
-    );
 }
 
 fn disasm_file(path: &str) {
     let module = if Path::new(path).extension().and_then(|e| e.to_str()) == Some("src") {
-        let source = read_source(path);
-        let tokens = lex_or_exit(&source, path);
-        let program = parse_or_exit(tokens, &source, path);
+        let (source, program) = load_program_or_exit(path);
         sema_or_exit(&program, &source, path);
         match compiler::Compiler::new(compiler::CompileOptions::default()).compile(&program) {
             Ok(m) => m,
@@ -240,15 +396,14 @@ fn disasm_file(path: &str) {
     print!("{}", module.disassemble());
 }
 
-fn clean_lbc_artifacts() {
+fn clean_artifacts() {
     let mut removed = 0usize;
     for dir in [".", "examples", "target"] {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("lbc")
-                    && fs::remove_file(&path).is_ok()
-                {
+                let ext = path.extension().and_then(|e| e.to_str());
+                if matches!(ext, Some("lbc") | Some("ll")) && fs::remove_file(&path).is_ok() {
                     println!("Removed {}", path.display());
                     removed += 1;
                 }
@@ -256,43 +411,68 @@ fn clean_lbc_artifacts() {
         }
     }
     if removed == 0 {
-        println!("No .lbc bytecode artifacts to clean.");
+        println!("No .lbc or .ll build artifacts to clean.");
     } else {
-        println!("Cleaned {} .lbc artifact(s).", removed);
+        println!("Cleaned {} build artifact(s).", removed);
     }
 }
 
 fn print_targets() {
-    println!("Supported compilation targets:");
-    println!("  lbc-vm                       Portable Likha bytecode (.lbc) [available]");
-    println!();
-    println!("Planned native targets (v0.7.0+ LLVM backend):");
-    println!("  x86_64-pc-windows-msvc       Windows PE executable (.exe)   [planned]");
-    println!("  x86_64-unknown-linux-gnu     Linux ELF executable           [planned]");
-    println!("  aarch64-apple-darwin         macOS Apple Silicon Mach-O     [planned]");
-    println!("  x86_64-apple-darwin          macOS Intel Mach-O             [planned]");
+    let host = Target::host();
+    println!("Likha v{} compilation targets (host: {}):", VERSION, host);
+    for &t in Target::all() {
+        let status = if t == Target::LbcVm {
+            "bytecode"
+        } else if t == host {
+            "host native (--emit exe / --emit ll)"
+        } else {
+            "LLVM IR (--emit ll)"
+        };
+        println!("  {:<26} {} [{}]", t.triple(), t.description(), status);
+    }
 }
 
 fn print_usage() {
     println!("Likha v{} — Write once. Build anywhere.", VERSION);
     println!("Usage:");
-    println!("  likha                                    Start the interactive REPL");
-    println!("  likha repl                               Start the interactive REPL");
-    println!("  likha run <file.src|file.lbc>            Execute source (interpreter) or bytecode (VM)");
-    println!("  likha run --vm [--release] <file.src>    Compile and execute directly on the Likha VM");
-    println!("  likha <file.src|file.lbc>                Execute a file (shorthand)");
-    println!("  likha check <file.src>                   Validate syntax and semantics");
-    println!("  likha build <file.src> [--release] [-o]  Compile source to .lbc bytecode");
-    println!("  likha disasm <file.lbc|file.src>         Disassemble bytecode instructions");
-    println!("  likha target list                        List compilation targets");
-    println!("  likha clean                              Remove generated .lbc artifacts");
-    println!("  likha tokens <file.src>                  Print lexer tokens for a file");
-    println!("  likha ast <file.src>                     Print parsed AST for a file");
-    println!("  likha --help                             Show this help message");
-    println!("  likha --version                          Show version");
+    println!("  likha                                           Start the interactive REPL");
+    println!("  likha repl                                      Start the interactive REPL");
+    println!("  likha run <file.src|file.lbc>                   Execute source (interpreter) or bytecode (VM)");
+    println!("  likha run --vm [--release] <file.src>           Compile and execute directly on the Likha VM");
+    println!("  likha <file.src|file.lbc>                       Execute a file (shorthand)");
+    println!("  likha check <file.src>                          Validate syntax and semantics");
+    println!("  likha build <file.src> [options]                Compile source file");
+    println!("      --emit <lbc|exe|ll|llvm-exe>                Output format (default: lbc)");
+    println!("      --target <triple>                           Target triple (see 'likha target list')");
+    println!("      --release                                   Enable optimizations");
+    println!("      -o <path>                                   Output file path");
+    println!("  likha disasm <file.lbc|file.src>                Disassemble bytecode instructions");
+    println!("  likha target list                               List compilation targets");
+    println!("  likha clean                                     Remove generated .lbc/.ll artifacts");
+    println!("  likha tokens <file.src>                         Print lexer tokens for a file");
+    println!("  likha ast <file.src>                            Print parsed AST for a file");
+    println!("  likha --help                                    Show this help message");
+    println!("  likha --version                                 Show version");
 }
 
 fn main() {
+    // If this binary was produced by `likha build --emit exe`, execute its embedded program.
+    match native::load_self_embedded_module() {
+        Ok(Some(module)) => {
+            let mut machine = vm::Vm::new();
+            if let Err(error) = machine.run(&module) {
+                eprintln!("{}", error);
+                process::exit(1);
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("{}", error);
+            process::exit(1);
+        }
+    }
+
     let args: Vec<String> = env::args().skip(1).collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
 
@@ -322,7 +502,7 @@ fn main() {
             print_targets();
         }
         ["clean"] => {
-            clean_lbc_artifacts();
+            clean_artifacts();
         }
         ["tokens", path] => {
             let source = read_source(path);

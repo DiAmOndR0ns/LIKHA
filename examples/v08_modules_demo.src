@@ -1,0 +1,15 @@
+# Likha v0.8.0 Demo: Multi-file imports + string & slicing built-ins
+import "math_utils.src"
+import "math_utils.src" # deduplicated automatically
+
+print("square(7) = " + str(square(7)))
+print("clamp(150, 0, 100) = " + str(clamp(150, 0, 100)))
+print("PI = " + str(PI))
+
+let raw = "  Likha Language  "
+let clean = trim(raw)
+print("Upper: " + upper(clean))
+print("Lower: " + lower(clean))
+print("Replaced: " + replace(clean, "Language", "v0.8.0"))
+print("Slice str: " + slice(clean, 0, 5))
+print("Slice list: " + str(slice([10, 20, 30, 40, 50], 1, -1)))

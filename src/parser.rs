@@ -1,5 +1,5 @@
 use crate::ast::{
-    BinaryOp, Expr, ExprKind, Literal, LogicalOp, Program, Stmt, StmtKind, UnaryOp,
+    BinaryOp, Expr, ExprKind, Literal, LogicalOp, MethodDecl, Program, Stmt, StmtKind, UnaryOp,
 };
 use crate::token::{Token, TokenKind};
 
@@ -79,10 +79,12 @@ impl Parser {
             TokenKind::While => self.parse_while_statement(),
             TokenKind::For => self.parse_for_statement(),
             TokenKind::Try => self.parse_try_catch_statement(),
+            TokenKind::Import => self.parse_import_statement(),
             TokenKind::Fn if matches!(self.peek_next_kind(), Some(TokenKind::LeftParen)) => {
                 self.parse_expression_statement()
             }
             TokenKind::Fn => self.parse_fn_declaration(),
+            TokenKind::Class => self.parse_class_declaration(),
             TokenKind::Return => self.parse_return_statement(),
             TokenKind::Break => self.parse_break_statement(),
             TokenKind::Continue => self.parse_continue_statement(),
@@ -107,11 +109,52 @@ impl Parser {
 
     fn parse_let_statement(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance().clone();
+        if self.check(&TokenKind::LeftParen) {
+            let names = self.parse_destructure_names()?;
+            self.expect(&TokenKind::Equal, "Expected '=' after destructuring pattern.")?;
+            let value = self.parse_expression(Precedence::None)?;
+            self.expect_statement_end("Expected newline after variable declaration.")?;
+            return Ok(Stmt::new(
+                StmtKind::LetDestructure { names, value },
+                kw.line,
+                kw.column,
+            ));
+        }
         let name = self.expect_identifier("Expected variable name after 'let'.")?;
         self.expect(&TokenKind::Equal, "Expected '=' after variable name.")?;
         let value = self.parse_expression(Precedence::None)?;
         self.expect_statement_end("Expected newline after variable declaration.")?;
         Ok(Stmt::new(StmtKind::Let { name, value }, kw.line, kw.column))
+    }
+
+    fn parse_destructure_names(&mut self) -> Result<Vec<String>, ParseError> {
+        self.expect(&TokenKind::LeftParen, "Expected '(' to start destructuring pattern.")?;
+        let mut names = Vec::new();
+        if self.check(&TokenKind::RightParen) {
+            let tok = self.peek().clone();
+            return Err(self.error_at(&tok, "Destructuring pattern must contain at least one variable."));
+        }
+        loop {
+            let name_tok = self.peek().clone();
+            let name = self.expect_identifier("Expected variable name in destructuring pattern.")?;
+            if names.contains(&name) {
+                return Err(self.error_at(
+                    &name_tok,
+                    &format!("Duplicate variable name '{}' in destructuring pattern.", name),
+                ));
+            }
+            names.push(name);
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+                if self.check(&TokenKind::RightParen) {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RightParen, "Expected ')' after destructuring pattern.")?;
+        Ok(names)
     }
 
     fn parse_assign_statement(&mut self) -> Result<Stmt, ParseError> {
@@ -201,6 +244,21 @@ impl Parser {
 
     fn parse_for_statement(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance().clone();
+        if self.check(&TokenKind::LeftParen) {
+            let vars = self.parse_destructure_names()?;
+            self.expect(&TokenKind::In, "Expected 'in' after loop variables.")?;
+            let iterable = self.parse_expression(Precedence::None)?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::new(
+                StmtKind::ForDestructure {
+                    vars,
+                    iterable,
+                    body,
+                },
+                kw.line,
+                kw.column,
+            ));
+        }
         let var = self.expect_identifier("Expected loop variable name after 'for'.")?;
         self.expect(&TokenKind::In, "Expected 'in' after loop variable.")?;
         let iterable = self.parse_expression(Precedence::None)?;
@@ -266,6 +324,35 @@ impl Parser {
         ))
     }
 
+    fn parse_import_statement(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance().clone();
+        let path_token = self.peek().clone();
+        let path = match path_token.kind {
+            TokenKind::String(p) => {
+                self.advance();
+                p
+            }
+            _ => {
+                return Err(self.error_at(
+                    &path_token,
+                    "Expected string module path after 'import' (e.g. import \"utils.src\").",
+                ))
+            }
+        };
+        let alias = if self.check(&TokenKind::As) {
+            self.advance();
+            Some(self.expect_identifier("Expected module alias identifier after 'as'.")?)
+        } else {
+            None
+        };
+        self.expect_statement_end("Expected newline after import statement.")?;
+        Ok(Stmt::new(
+            StmtKind::Import { path, alias },
+            kw.line,
+            kw.column,
+        ))
+    }
+
     fn parse_fn_declaration(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance().clone();
         let name = self.expect_identifier("Expected function name after 'fn'.")?;
@@ -302,44 +389,150 @@ impl Parser {
         ))
     }
 
+    fn parse_class_declaration(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance().clone();
+        let name = self.expect_identifier("Expected class name after 'class'.")?;
+
+        let superclass = if self.check(&TokenKind::LeftParen) {
+            self.advance();
+            let parent = self.expect_identifier("Expected superclass name inside '(...)'.")?;
+            self.expect(&TokenKind::RightParen, "Expected ')' after superclass name.")?;
+            Some(parent)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::Colon, "Expected ':' after class header.")?;
+        self.expect(&TokenKind::Newline, "Expected newline after ':'.")?;
+        let indent_token = self.expect(&TokenKind::Indent, "Expected an indented class body.")?;
+
+        let mut methods = Vec::new();
+        let errors_before = self.errors.len();
+        self.skip_newlines();
+
+        while !self.check(&TokenKind::Dedent) && !self.is_at_end() {
+            if !self.check(&TokenKind::Fn) {
+                let bad = self.peek().clone();
+                self.errors.push(
+                    self.error_at(&bad, "Expected method declaration ('fn ...') inside class body."),
+                );
+                self.synchronize(true);
+                self.skip_newlines();
+                continue;
+            }
+            match self.parse_fn_declaration() {
+                Ok(stmt) => {
+                    if let StmtKind::FnDecl { name, params, body } = stmt.kind {
+                        methods.push(MethodDecl {
+                            name,
+                            params,
+                            body,
+                            line: stmt.line,
+                            column: stmt.column,
+                        });
+                    }
+                }
+                Err(error) => {
+                    self.errors.push(error);
+                    self.synchronize(true);
+                }
+            }
+            self.skip_newlines();
+        }
+
+        self.expect(&TokenKind::Dedent, "Expected end of class body.")?;
+
+        if methods.is_empty() && self.errors.len() == errors_before {
+            return Err(self.error_at(
+                &indent_token,
+                "Expected at least one method inside class body.",
+            ));
+        }
+
+        Ok(Stmt::new(
+            StmtKind::ClassDecl {
+                name,
+                superclass,
+                methods,
+            },
+            kw.line,
+            kw.column,
+        ))
+    }
+
     fn parse_expression_statement(&mut self) -> Result<Stmt, ParseError> {
         let expr = self.parse_expression(Precedence::None)?;
         if self.check(&TokenKind::Equal) {
             let eq = self.peek().clone();
-            if let ExprKind::Index { target, index } = expr.kind {
-                self.advance();
-                let value = self.parse_expression(Precedence::None)?;
-                self.expect_statement_end("Expected newline after index assignment.")?;
-                return Ok(Stmt::new(
-                    StmtKind::IndexAssign {
-                        target: *target,
-                        index: *index,
-                        value,
-                    },
-                    expr.line,
-                    expr.column,
-                ));
+            match expr.kind {
+                ExprKind::Index { target, index } => {
+                    self.advance();
+                    let value = self.parse_expression(Precedence::None)?;
+                    self.expect_statement_end("Expected newline after index assignment.")?;
+                    return Ok(Stmt::new(
+                        StmtKind::IndexAssign {
+                            target: *target,
+                            index: *index,
+                            value,
+                        },
+                        expr.line,
+                        expr.column,
+                    ));
+                }
+                ExprKind::GetProp { object, name } => {
+                    self.advance();
+                    let value = self.parse_expression(Precedence::None)?;
+                    self.expect_statement_end("Expected newline after property assignment.")?;
+                    return Ok(Stmt::new(
+                        StmtKind::PropAssign {
+                            object: *object,
+                            name,
+                            value,
+                        },
+                        expr.line,
+                        expr.column,
+                    ));
+                }
+                _ => return Err(self.error_at(&eq, "Invalid assignment target.")),
             }
-            return Err(self.error_at(&eq, "Invalid assignment target."));
         }
         if let Some(op) = compound_assign_op(&self.peek().kind) {
             let op_token = self.peek().clone();
-            if let ExprKind::Index { target, index } = expr.kind {
-                self.advance();
-                let value = self.parse_expression(Precedence::None)?;
-                self.expect_statement_end("Expected newline after compound index assignment.")?;
-                return Ok(Stmt::new(
-                    StmtKind::IndexCompoundAssign {
-                        target: *target,
-                        index: *index,
-                        op,
-                        value,
-                    },
-                    expr.line,
-                    expr.column,
-                ));
+            match expr.kind {
+                ExprKind::Index { target, index } => {
+                    self.advance();
+                    let value = self.parse_expression(Precedence::None)?;
+                    self.expect_statement_end("Expected newline after compound index assignment.")?;
+                    return Ok(Stmt::new(
+                        StmtKind::IndexCompoundAssign {
+                            target: *target,
+                            index: *index,
+                            op,
+                            value,
+                        },
+                        expr.line,
+                        expr.column,
+                    ));
+                }
+                ExprKind::GetProp { object, name } => {
+                    self.advance();
+                    let value = self.parse_expression(Precedence::None)?;
+                    self.expect_statement_end(
+                        "Expected newline after compound property assignment.",
+                    )?;
+                    return Ok(Stmt::new(
+                        StmtKind::PropCompoundAssign {
+                            object: *object,
+                            name,
+                            op,
+                            value,
+                        },
+                        expr.line,
+                        expr.column,
+                    ));
+                }
+                _ => return Err(self.error_at(&op_token, "Invalid compound assignment target.")),
             }
-            return Err(self.error_at(&op_token, "Invalid compound assignment target."));
         }
         self.expect_statement_end("Expected newline after expression.")?;
         let (line, column) = (expr.line, expr.column);
@@ -441,6 +634,16 @@ impl Parser {
                     token.column,
                 ))
             }
+            TokenKind::Super => {
+                self.advance();
+                self.expect(&TokenKind::Dot, "Expected '.' after 'super'.")?;
+                let method = self.expect_identifier("Expected superclass method name after 'super.'.")?;
+                Ok(Expr::new(
+                    ExprKind::SuperProp { method },
+                    token.line,
+                    token.column,
+                ))
+            }
             TokenKind::Minus => {
                 self.advance();
                 let right = self.parse_expression(Precedence::Unary)?;
@@ -467,9 +670,41 @@ impl Parser {
             }
             TokenKind::LeftParen => {
                 self.advance();
-                let expr = self.parse_expression(Precedence::None)?;
-                self.expect(&TokenKind::RightParen, "Expected ')' after expression.")?;
-                Ok(expr)
+                if self.check(&TokenKind::RightParen) {
+                    self.advance();
+                    return Ok(Expr::new(
+                        ExprKind::Tuple(Vec::new()),
+                        token.line,
+                        token.column,
+                    ));
+                }
+                let first = self.parse_expression(Precedence::None)?;
+                if self.check(&TokenKind::Comma) {
+                    self.advance();
+                    let mut elements = vec![first];
+                    if !self.check(&TokenKind::RightParen) {
+                        loop {
+                            elements.push(self.parse_expression(Precedence::None)?);
+                            if self.check(&TokenKind::Comma) {
+                                self.advance();
+                                if self.check(&TokenKind::RightParen) {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&TokenKind::RightParen, "Expected ')' after tuple elements.")?;
+                    Ok(Expr::new(
+                        ExprKind::Tuple(elements),
+                        token.line,
+                        token.column,
+                    ))
+                } else {
+                    self.expect(&TokenKind::RightParen, "Expected ')' after expression.")?;
+                    Ok(first)
+                }
             }
             TokenKind::LeftBracket => {
                 self.advance();
@@ -595,6 +830,19 @@ impl Parser {
             ));
         }
 
+        if token.kind == TokenKind::Dot {
+            self.advance();
+            let name = self.expect_identifier("Expected property name after '.'.")?;
+            return Ok(Expr::new(
+                ExprKind::GetProp {
+                    object: Box::new(left),
+                    name,
+                },
+                token.line,
+                token.column,
+            ));
+        }
+
         if matches!(token.kind, TokenKind::And | TokenKind::Or) {
             let (op, prec) = match token.kind {
                 TokenKind::And => (LogicalOp::And, Precedence::And),
@@ -660,7 +908,7 @@ impl Parser {
             | TokenKind::In => Precedence::Comparison,
             TokenKind::Plus | TokenKind::Minus => Precedence::Term,
             TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Precedence::Factor,
-            TokenKind::LeftParen | TokenKind::LeftBracket => Precedence::Call,
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::Dot => Precedence::Call,
             _ => Precedence::None,
         }
     }
@@ -726,11 +974,13 @@ impl Parser {
                 self.peek().kind,
                 TokenKind::Let
                     | TokenKind::Fn
+                    | TokenKind::Class
                     | TokenKind::Return
                     | TokenKind::If
                     | TokenKind::While
                     | TokenKind::For
                     | TokenKind::Try
+                    | TokenKind::Import
                     | TokenKind::Break
                     | TokenKind::Continue
                     | TokenKind::Print

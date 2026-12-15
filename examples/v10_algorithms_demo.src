@@ -1,0 +1,42 @@
+# Likha v1.0.0 Demo: Immutable Tuples, Destructuring & Graph BFS Shortest Path
+
+class Graph:
+    fn init(self):
+        self.adj = {}
+
+    fn add_edge(self, u, v):
+        if !(u in self.adj):
+            self.adj[u] = []
+        if !(v in self.adj):
+            self.adj[v] = []
+        push(self.adj[u], v)
+        push(self.adj[v], u)
+
+    fn shortest_path(self, start, goal):
+        let visited = {}
+        visited[start] = true
+        let queue = [(start, [start])]
+
+        while len(queue) > 0:
+            let (curr, path) = remove(queue, 0)
+            if curr == goal:
+                return tuple(path)
+
+            for next in self.adj[curr]:
+                if !(next in visited):
+                    visited[next] = true
+                    push(queue, (next, path + [next]))
+        return null
+
+let g = Graph()
+for (u, v) in [("Manila", "Cebu"), ("Cebu", "Davao"), ("Manila", "Iloilo"), ("Iloilo", "Davao"), ("Davao", "Zamboanga")]:
+    g.add_edge(u, v)
+
+print("Adjacency list:")
+for (city, neighbors) in items(g.adj):
+    print("  " + city + " -> " + join(neighbors, ", "))
+
+let route = g.shortest_path("Manila", "Zamboanga")
+print("Shortest route (" + type_of(route) + "): " + join(route, " -> "))
+for (step, stop) in enumerate(route):
+    print("  " + str(step) + ": " + stop)

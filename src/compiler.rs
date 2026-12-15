@@ -47,16 +47,18 @@ struct FunctionCompiler {
     scope_depth: usize,
     loops: Vec<LoopContext>,
     try_depth: usize,
+    self_param: Option<String>,
 }
 
 impl FunctionCompiler {
-    fn new(name: impl Into<String>, arity: u16, is_script: bool) -> Self {
+    fn new(name: impl Into<String>, arity: u16, is_script: bool, self_param: Option<String>) -> Self {
         Self {
             chunk: FunctionChunk::new(name, arity),
             locals: Vec::new(),
             scope_depth: if is_script { 0 } else { 1 },
             loops: Vec::new(),
             try_depth: 0,
+            self_param,
         }
     }
 }
@@ -70,7 +72,7 @@ impl Compiler {
     pub fn new(options: CompileOptions) -> Self {
         Self {
             options,
-            frames: vec![FunctionCompiler::new("<main>", 0, true)],
+            frames: vec![FunctionCompiler::new("<main>", 0, true, None)],
         }
     }
 
@@ -289,6 +291,23 @@ impl Compiler {
                 }
                 Ok(())
             }
+            StmtKind::LetDestructure { names, value } => {
+                self.compile_expr(value)?;
+                self.emit(Instruction::Unpack(names.len() as u16), span);
+                if self.current().scope_depth > 0 {
+                    // Unpack pushes elements in forward order (0..N), matching local slots directly.
+                    for name in names {
+                        self.declare_local(name.clone());
+                    }
+                } else {
+                    // Top of stack is the last unpacked element, so define globals in reverse.
+                    for name in names.iter().rev() {
+                        let idx = self.add_name_constant(name);
+                        self.emit(Instruction::DefineGlobal(idx), span);
+                    }
+                }
+                Ok(())
+            }
             StmtKind::Assign { name, value } => {
                 self.compile_expr(value)?;
                 self.emit_store_var(name, span);
@@ -327,6 +346,32 @@ impl Compiler {
                 self.compile_expr(value)?;
                 self.emit_binary_op(*op, span);
                 self.emit(Instruction::SetIndex, span);
+                Ok(())
+            }
+            StmtKind::PropAssign {
+                object,
+                name,
+                value,
+            } => {
+                self.compile_expr(object)?;
+                self.compile_expr(value)?;
+                let name_idx = self.add_name_constant(name);
+                self.emit(Instruction::SetProp(name_idx), span);
+                Ok(())
+            }
+            StmtKind::PropCompoundAssign {
+                object,
+                name,
+                op,
+                value,
+            } => {
+                self.compile_expr(object)?;
+                self.emit(Instruction::Dup, span);
+                let name_idx = self.add_name_constant(name);
+                self.emit(Instruction::GetProp(name_idx), span);
+                self.compile_expr(value)?;
+                self.emit_binary_op(*op, span);
+                self.emit(Instruction::SetProp(name_idx), span);
                 Ok(())
             }
             StmtKind::Print { value } => {
@@ -453,19 +498,133 @@ impl Compiler {
                 self.end_scope(span);
                 Ok(())
             }
+            StmtKind::ForDestructure {
+                vars,
+                iterable,
+                body,
+            } => {
+                self.begin_scope();
+                let iter_container_depth = self.current().scope_depth;
+
+                self.compile_expr(iterable)?;
+                self.emit(Instruction::MakeIter, span);
+                let list_slot = self.declare_local("$iter_list");
+
+                let zero_const = self.add_constant(Constant::Number(0.0));
+                self.emit(Instruction::LoadConst(zero_const), span);
+                let idx_slot = self.declare_local("$iter_idx");
+
+                let loop_start = self.current_offset();
+                let iter_next_offset = self.emit(
+                    Instruction::IterNext {
+                        list_slot,
+                        idx_slot,
+                        exit_target: 0,
+                    },
+                    span,
+                );
+
+                let try_depth = self.current().try_depth;
+                self.current_mut().loops.push(LoopContext {
+                    continue_target: loop_start,
+                    continue_scope_depth: iter_container_depth,
+                    break_scope_depth: iter_container_depth,
+                    try_depth,
+                    break_jumps: Vec::new(),
+                });
+
+                self.begin_scope();
+                self.emit(Instruction::Unpack(vars.len() as u16), span);
+                for var in vars {
+                    self.declare_local(var.clone());
+                }
+                for s in body {
+                    self.compile_stmt(s)?;
+                }
+                self.end_scope(span);
+
+                self.emit(Instruction::Jump(loop_start as u32), span);
+                let after_loop = self.current_offset();
+                self.patch_jump(iter_next_offset, after_loop);
+
+                let loop_ctx = self.current_mut().loops.pop().unwrap();
+                for brk in loop_ctx.break_jumps {
+                    self.patch_jump(brk, after_loop);
+                }
+
+                self.end_scope(span);
+                Ok(())
+            }
             StmtKind::FnDecl { name, params, body } => {
                 if self.current().scope_depth > 0 {
                     // Reserve local slot before compiling body so self-recursion captures it.
                     self.emit(Instruction::LoadNull, span);
                     let slot = self.declare_local(name.clone());
-                    let const_idx = self.compile_function_chunk(name, params, body, span)?;
+                    let const_idx = self.compile_function_chunk(name, params, body, span, None)?;
                     self.emit(Instruction::Closure(const_idx), span);
                     self.emit(Instruction::StoreLocal(slot), span);
                 } else {
-                    let const_idx = self.compile_function_chunk(name, params, body, span)?;
+                    let const_idx = self.compile_function_chunk(name, params, body, span, None)?;
                     self.emit(Instruction::Closure(const_idx), span);
                     let name_idx = self.add_name_constant(name);
                     self.emit(Instruction::DefineGlobal(name_idx), span);
+                }
+                Ok(())
+            }
+            StmtKind::ClassDecl {
+                name,
+                superclass,
+                methods,
+            } => {
+                let is_local_class = self.current().scope_depth > 0;
+                let cls_slot = if is_local_class {
+                    self.emit(Instruction::LoadNull, span);
+                    Some(self.declare_local(name.clone()))
+                } else {
+                    None
+                };
+
+                let has_super = superclass.is_some();
+                if let Some(parent_name) = superclass {
+                    self.begin_scope();
+                    self.emit_load_var(parent_name, span);
+                    let super_slot = self.declare_local("super");
+                    self.emit(Instruction::LoadLocal(super_slot), span);
+                }
+
+                for method in methods {
+                    let m_span = Span::new(method.line, method.column);
+                    let m_name_idx = self.add_name_constant(&method.name);
+                    self.emit(Instruction::LoadConst(m_name_idx), m_span);
+                    let self_param = method.params.first().cloned();
+                    let fn_const = self.compile_function_chunk(
+                        &method.name,
+                        &method.params,
+                        &method.body,
+                        m_span,
+                        self_param,
+                    )?;
+                    self.emit(Instruction::Closure(fn_const), m_span);
+                }
+
+                let name_idx = self.add_name_constant(name);
+                self.emit(
+                    Instruction::BuildClass {
+                        name_idx,
+                        method_count: methods.len() as u16,
+                        has_super,
+                    },
+                    span,
+                );
+
+                if let Some(slot) = cls_slot {
+                    self.emit(Instruction::StoreLocal(slot), span);
+                } else {
+                    self.emit(Instruction::DefineGlobal(name_idx), span);
+                }
+
+                if has_super {
+                    self.end_scope(span);
                 }
                 Ok(())
             }
@@ -506,6 +665,14 @@ impl Compiler {
                 self.patch_jump(jump_over_catch, after_catch);
                 Ok(())
             }
+            StmtKind::Import { path, .. } => Err(CompileError {
+                message: format!(
+                    "Unresolved import '{}'. Load the file via likha::loader::load_file_with_imports before compiling.",
+                    path
+                ),
+                line: stmt.line,
+                column: stmt.column,
+            }),
             StmtKind::Return { value } => {
                 if self.frames.len() == 1 {
                     return Err(CompileError {
@@ -584,9 +751,14 @@ impl Compiler {
         params: &[String],
         body: &[Stmt],
         span: Span,
+        self_param: Option<String>,
     ) -> Result<u16, CompileError> {
-        self.frames
-            .push(FunctionCompiler::new(name, params.len() as u16, false));
+        self.frames.push(FunctionCompiler::new(
+            name,
+            params.len() as u16,
+            false,
+            self_param,
+        ));
 
         for param in params {
             self.declare_local(param.clone());
@@ -629,6 +801,13 @@ impl Compiler {
                 self.emit(Instruction::BuildList(elements.len() as u16), span);
                 Ok(())
             }
+            ExprKind::Tuple(elements) => {
+                for elem in elements {
+                    self.compile_expr(elem)?;
+                }
+                self.emit(Instruction::BuildTuple(elements.len() as u16), span);
+                Ok(())
+            }
             ExprKind::Dict(entries) => {
                 for (key, value) in entries {
                     self.compile_expr(key)?;
@@ -646,7 +825,7 @@ impl Compiler {
                     body.column,
                 );
                 let const_idx =
-                    self.compile_function_chunk("<lambda>", params, &[ret_stmt], span)?;
+                    self.compile_function_chunk("<lambda>", params, &[ret_stmt], span, None)?;
                 self.emit(Instruction::Closure(const_idx), span);
                 Ok(())
             }
@@ -680,6 +859,45 @@ impl Compiler {
                 self.compile_expr(target)?;
                 self.compile_expr(index)?;
                 self.emit(Instruction::GetIndex, span);
+                Ok(())
+            }
+            ExprKind::GetProp { object, name } => {
+                self.compile_expr(object)?;
+                let name_idx = self.add_name_constant(name);
+                self.emit(Instruction::GetProp(name_idx), span);
+                Ok(())
+            }
+            ExprKind::SuperProp { method } => {
+                let self_name = self
+                    .frames
+                    .iter()
+                    .rev()
+                    .find_map(|f| f.self_param.clone())
+                    .ok_or_else(|| CompileError {
+                        message: "Cannot use 'super' outside of a class method.".to_string(),
+                        line: expr.line,
+                        column: expr.column,
+                    })?;
+                self.emit_load_var(&self_name, span);
+                self.emit_load_var("super", span);
+                let method_idx = self.add_name_constant(method);
+                self.emit(Instruction::GetSuper(method_idx), span);
+                Ok(())
+            }
+            ExprKind::MakeModule { name, exports } => {
+                for (export_name, val_expr) in exports {
+                    let e_idx = self.add_name_constant(export_name);
+                    self.emit(Instruction::LoadConst(e_idx), span);
+                    self.compile_expr(val_expr)?;
+                }
+                let name_idx = self.add_name_constant(name);
+                self.emit(
+                    Instruction::BuildModule {
+                        name_idx,
+                        export_count: exports.len() as u16,
+                    },
+                    span,
+                );
                 Ok(())
             }
             ExprKind::Call { callee, args } => {

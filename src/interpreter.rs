@@ -1,11 +1,15 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
 use std::rc::Rc;
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Literal, LogicalOp, Program, Stmt, StmtKind};
+use crate::ast::{BinaryOp, Expr, ExprKind, Literal, LogicalOp, MethodDecl, Program, Stmt, StmtKind};
 use crate::environment::{EnvRef, Environment};
+use crate::http;
+use crate::loader;
 use crate::runtime;
-use crate::value::{Builtin, FunctionValue, Value};
+use crate::value::{Builtin, ClassValue, FunctionValue, InstanceValue, Value};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -122,6 +126,15 @@ impl<W: Write> Interpreter<W> {
                 self.env.borrow_mut().define(name.clone(), evaluated);
                 Ok(Flow::None(None))
             }
+            StmtKind::LetDestructure { names, value } => {
+                let evaluated = self.eval_expr(value)?;
+                let items = runtime::unpack_sequence(evaluated, names.len(), stmt.line, stmt.column)?;
+                let mut env_mut = self.env.borrow_mut();
+                for (name, item) in names.iter().zip(items) {
+                    env_mut.define(name.clone(), item);
+                }
+                Ok(Flow::None(None))
+            }
             StmtKind::Assign { name, value } => {
                 let evaluated = self.eval_expr(value)?;
                 self.env
@@ -148,6 +161,17 @@ impl<W: Write> Interpreter<W> {
                 op,
                 value,
             } => self.eval_index_compound_assign(target, index, *op, value, stmt.line, stmt.column),
+            StmtKind::PropAssign {
+                object,
+                name,
+                value,
+            } => self.eval_prop_assign(object, name, value, stmt.line, stmt.column),
+            StmtKind::PropCompoundAssign {
+                object,
+                name,
+                op,
+                value,
+            } => self.eval_prop_compound_assign(object, name, *op, value, stmt.line, stmt.column),
             StmtKind::Print { value } => {
                 let evaluated = self.eval_expr(value)?;
                 writeln!(self.output, "{}", evaluated).map_err(|err| RuntimeError {
@@ -189,6 +213,11 @@ impl<W: Write> Interpreter<W> {
                 iterable,
                 body,
             } => self.eval_for_stmt(var, iterable, body),
+            StmtKind::ForDestructure {
+                vars,
+                iterable,
+                body,
+            } => self.eval_for_destructure_stmt(vars, iterable, body, stmt.line, stmt.column),
             StmtKind::FnDecl { name, params, body } => {
                 let func = FunctionValue {
                     name: name.clone(),
@@ -201,11 +230,36 @@ impl<W: Write> Interpreter<W> {
                     .define(name.clone(), Value::new_function(func));
                 Ok(Flow::None(None))
             }
+            StmtKind::ClassDecl {
+                name,
+                superclass,
+                methods,
+            } => self.eval_class_decl(name, superclass.as_deref(), methods, stmt.line, stmt.column),
             StmtKind::TryCatch {
                 try_body,
                 error_var,
                 catch_body,
             } => self.eval_try_catch(try_body, error_var.as_deref(), catch_body),
+            StmtKind::Import { .. } => {
+                let resolved = loader::resolve_imports_in_dir(
+                    Program {
+                        statements: vec![stmt.clone()],
+                    },
+                    Path::new("."),
+                )
+                .map_err(|err| RuntimeError {
+                    message: err.to_string(),
+                    line: stmt.line,
+                    column: stmt.column,
+                })?;
+                for imported_stmt in &resolved.statements {
+                    match self.eval_stmt_flow(imported_stmt)? {
+                        Flow::None(_) => {}
+                        signal => return Ok(signal),
+                    }
+                }
+                Ok(Flow::None(None))
+            }
             StmtKind::Return { value } => {
                 let val = match value {
                     Some(expr) => self.eval_expr(expr)?,
@@ -263,6 +317,13 @@ impl<W: Write> Interpreter<W> {
                 }
                 Ok(Value::new_list(values))
             }
+            ExprKind::Tuple(elements) => {
+                let mut values = Vec::with_capacity(elements.len());
+                for elem in elements {
+                    values.push(self.eval_expr(elem)?);
+                }
+                Ok(Value::new_tuple(values))
+            }
             ExprKind::Dict(entries) => self.eval_dict_expr(entries),
             ExprKind::Lambda { params, body } => {
                 let return_stmt = Stmt::new(
@@ -311,6 +372,31 @@ impl<W: Write> Interpreter<W> {
                 let target_val = self.eval_expr(target)?;
                 let index_val = self.eval_expr(index)?;
                 runtime::get_index(target_val, index_val, index.line, index.column)
+            }
+            ExprKind::GetProp { object, name } => {
+                let obj_val = self.eval_expr(object)?;
+                runtime::get_property(obj_val, name, expr.line, expr.column)
+            }
+            ExprKind::SuperProp { method } => {
+                let super_val = self.env.borrow().get("super").map_err(|_| RuntimeError {
+                    message: "Cannot use 'super' outside of a subclass method.".to_string(),
+                    line: expr.line,
+                    column: expr.column,
+                })?;
+                let self_val = self.env.borrow().get("$self").map_err(|_| RuntimeError {
+                    message: "Cannot use 'super' without an instance receiver.".to_string(),
+                    line: expr.line,
+                    column: expr.column,
+                })?;
+                runtime::get_super_method(self_val, super_val, method, expr.line, expr.column)
+            }
+            ExprKind::MakeModule { name, exports } => {
+                let mut map = HashMap::with_capacity(exports.len());
+                for (export_name, val_expr) in exports {
+                    let val = self.eval_expr(val_expr)?;
+                    map.insert(export_name.clone(), val);
+                }
+                Ok(Value::new_module(name.clone(), map))
             }
             ExprKind::Call { callee, args } => {
                 self.eval_call_expr(callee, args, expr.line, expr.column)
@@ -402,6 +488,36 @@ impl<W: Write> Interpreter<W> {
     }
 
     #[inline(never)]
+    fn eval_for_destructure_stmt(
+        &mut self,
+        vars: &[String],
+        iterable: &Expr,
+        body: &[Stmt],
+        line: usize,
+        column: usize,
+    ) -> Result<Flow, RuntimeError> {
+        let iter_val = self.eval_expr(iterable)?;
+        let elements = runtime::make_iterable_items(iter_val, iterable.line, iterable.column)?;
+
+        for item in elements {
+            let unpacked = runtime::unpack_sequence(item, vars.len(), line, column)?;
+            let loop_env = Environment::new_child(Rc::clone(&self.env));
+            {
+                let mut env_mut = loop_env.borrow_mut();
+                for (var, val) in vars.iter().zip(unpacked) {
+                    env_mut.define(var.clone(), val);
+                }
+            }
+            match self.execute_block(body, loop_env)? {
+                Flow::None(_) | Flow::Continue(_, _) => {}
+                Flow::Break(_, _) => break,
+                ret @ Flow::Return(_, _, _) => return Ok(ret),
+            }
+        }
+        Ok(Flow::None(None))
+    }
+
+    #[inline(never)]
     fn eval_try_catch(
         &mut self,
         try_body: &[Stmt],
@@ -452,6 +568,102 @@ impl<W: Write> Interpreter<W> {
     }
 
     #[inline(never)]
+    fn eval_prop_assign(
+        &mut self,
+        object: &Expr,
+        name: &str,
+        value: &Expr,
+        line: usize,
+        column: usize,
+    ) -> Result<Flow, RuntimeError> {
+        let obj_val = self.eval_expr(object)?;
+        let new_val = self.eval_expr(value)?;
+        runtime::set_property(obj_val, name, new_val, line, column)?;
+        Ok(Flow::None(None))
+    }
+
+    #[inline(never)]
+    fn eval_prop_compound_assign(
+        &mut self,
+        object: &Expr,
+        name: &str,
+        op: BinaryOp,
+        value: &Expr,
+        line: usize,
+        column: usize,
+    ) -> Result<Flow, RuntimeError> {
+        let obj_val = self.eval_expr(object)?;
+        let current = runtime::get_property(obj_val.clone(), name, line, column)?;
+        let rhs = self.eval_expr(value)?;
+        let updated = runtime::eval_binary(op, current, rhs, line, column)?;
+        runtime::set_property(obj_val, name, updated, line, column)?;
+        Ok(Flow::None(None))
+    }
+
+    #[inline(never)]
+    fn eval_class_decl(
+        &mut self,
+        name: &str,
+        superclass: Option<&str>,
+        methods: &[MethodDecl],
+        line: usize,
+        column: usize,
+    ) -> Result<Flow, RuntimeError> {
+        let parent_cls = if let Some(parent_name) = superclass {
+            let parent_val = self.env.borrow().get(parent_name).map_err(|err| RuntimeError {
+                message: err.to_string(),
+                line,
+                column,
+            })?;
+            match parent_val {
+                Value::Class(cls) => Some(cls),
+                other => {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "Superclass '{}' must be a Class, found {}.",
+                            parent_name,
+                            other.type_name()
+                        ),
+                        line,
+                        column,
+                    })
+                }
+            }
+        } else {
+            None
+        };
+
+        let method_env = if let Some(parent) = &parent_cls {
+            let child = Environment::new_child(Rc::clone(&self.env));
+            child
+                .borrow_mut()
+                .define("super", Value::Class(Rc::clone(parent)));
+            child
+        } else {
+            Rc::clone(&self.env)
+        };
+
+        let mut methods_map = HashMap::with_capacity(methods.len());
+        for method in methods {
+            let func = FunctionValue {
+                name: method.name.clone(),
+                params: method.params.clone(),
+                body: method.body.clone(),
+                closure: Rc::clone(&method_env),
+            };
+            methods_map.insert(method.name.clone(), Value::new_function(func));
+        }
+
+        let class_val = Value::new_class(ClassValue {
+            name: name.to_string(),
+            superclass: parent_cls,
+            methods: methods_map,
+        });
+        self.env.borrow_mut().define(name.to_string(), class_val);
+        Ok(Flow::None(None))
+    }
+
+    #[inline(never)]
     fn eval_call_expr(
         &mut self,
         callee: &Expr,
@@ -464,8 +676,29 @@ impl<W: Write> Interpreter<W> {
         for arg in args {
             arg_values.push(self.eval_expr(arg)?);
         }
+        self.invoke_value(callee_val, arg_values, line, column)
+    }
 
+    fn invoke_value(
+        &mut self,
+        callee_val: Value,
+        arg_values: Vec<Value>,
+        line: usize,
+        column: usize,
+    ) -> Result<Value, RuntimeError> {
         match callee_val {
+            Value::Builtin(Builtin::HttpServe) => {
+                let (addr, handler, max_requests) =
+                    runtime::parse_http_serve_args(&arg_values, line, column)?;
+                http::serve_http(
+                    &addr,
+                    max_requests,
+                    |req_val| self.invoke_value(handler.clone(), vec![req_val], line, column),
+                    line,
+                    column,
+                )?;
+                Ok(Value::Null)
+            }
             Value::Builtin(builtin) => runtime::call_builtin(
                 builtin,
                 arg_values,
@@ -475,59 +708,156 @@ impl<W: Write> Interpreter<W> {
                 column,
             ),
             Value::Function(func) => {
-                if arg_values.len() != func.params.len() {
+                self.call_function_value(&func, arg_values, None, None, line, column)
+            }
+            Value::BoundMethod(bm) => {
+                let mut full_args = Vec::with_capacity(arg_values.len() + 1);
+                full_args.push(Value::Instance(Rc::clone(&bm.receiver)));
+                full_args.extend(arg_values);
+                match &bm.method {
+                    Value::Function(func) => self.call_function_value(
+                        func,
+                        full_args,
+                        Some(Rc::clone(&bm.receiver)),
+                        None,
+                        line,
+                        column,
+                    ),
+                    other => Err(RuntimeError {
+                        message: format!(
+                            "Cannot invoke bound method backed by {}.",
+                            other.type_name()
+                        ),
+                        line,
+                        column,
+                    }),
+                }
+            }
+            Value::Class(class) => {
+                let inst = Rc::new(InstanceValue::new(Rc::clone(&class)));
+                if let Some(init_method) = class.find_method("init") {
+                    let mut full_args = Vec::with_capacity(arg_values.len() + 1);
+                    full_args.push(Value::Instance(Rc::clone(&inst)));
+                    full_args.extend(arg_values);
+                    match init_method {
+                        Value::Function(func) => {
+                            let _ = self.call_function_value(
+                                &func,
+                                full_args,
+                                Some(Rc::clone(&inst)),
+                                Some(&class.name),
+                                line,
+                                column,
+                            )?;
+                        }
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!(
+                                    "Constructor 'init' on '{}' is not callable ({}).",
+                                    class.name,
+                                    other.type_name()
+                                ),
+                                line,
+                                column,
+                            })
+                        }
+                    }
+                } else if !arg_values.is_empty() {
                     return Err(RuntimeError {
                         message: format!(
-                            "Function '{}' expects {} argument(s), got {}.",
-                            func.name,
-                            func.params.len(),
+                            "Class '{}' takes 0 arguments (no 'init' method), got {}.",
+                            class.name,
                             arg_values.len()
                         ),
                         line,
                         column,
                     });
                 }
-
-                if self.call_depth >= MAX_CALL_DEPTH {
-                    return Err(RuntimeError {
-                        message: format!(
-                            "Maximum call depth ({}) exceeded while calling '{}'.",
-                            MAX_CALL_DEPTH, func.name
-                        ),
-                        line,
-                        column,
-                    });
-                }
-
-                let call_env = Environment::new_child(Rc::clone(&func.closure));
-                {
-                    let mut env_mut = call_env.borrow_mut();
-                    for (param, value) in func.params.iter().zip(arg_values) {
-                        env_mut.define(param.clone(), value);
-                    }
-                }
-
-                self.call_depth += 1;
-                let flow = self.execute_block(&func.body, call_env);
-                self.call_depth -= 1;
-
-                match flow? {
-                    Flow::Return(val, _, _) => Ok(val),
-                    Flow::None(_) => Ok(Value::Null),
-                    Flow::Break(line, column) => Err(RuntimeError {
-                        message: "'break' can only be used inside a loop.".to_string(),
-                        line,
-                        column,
-                    }),
-                    Flow::Continue(line, column) => Err(RuntimeError {
-                        message: "'continue' can only be used inside a loop.".to_string(),
-                        line,
-                        column,
-                    }),
-                }
+                Ok(Value::Instance(inst))
             }
             other => Err(RuntimeError {
                 message: format!("Cannot call value of type {}.", other.type_name()),
+                line,
+                column,
+            }),
+        }
+    }
+
+    fn call_function_value(
+        &mut self,
+        func: &Rc<FunctionValue>,
+        arg_values: Vec<Value>,
+        receiver: Option<Rc<InstanceValue>>,
+        ctor_class_name: Option<&str>,
+        line: usize,
+        column: usize,
+    ) -> Result<Value, RuntimeError> {
+        if arg_values.len() != func.params.len() {
+            let message = if let Some(cls_name) = ctor_class_name {
+                format!(
+                    "Class '{}' constructor 'init' expects {} argument(s), got {}.",
+                    cls_name,
+                    func.params.len().saturating_sub(1),
+                    arg_values.len().saturating_sub(1)
+                )
+            } else if receiver.is_some() {
+                format!(
+                    "Method '{}' expects {} argument(s), got {}.",
+                    func.name,
+                    func.params.len().saturating_sub(1),
+                    arg_values.len().saturating_sub(1)
+                )
+            } else {
+                format!(
+                    "Function '{}' expects {} argument(s), got {}.",
+                    func.name,
+                    func.params.len(),
+                    arg_values.len()
+                )
+            };
+            return Err(RuntimeError {
+                message,
+                line,
+                column,
+            });
+        }
+
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(RuntimeError {
+                message: format!(
+                    "Maximum call depth ({}) exceeded while calling '{}'.",
+                    MAX_CALL_DEPTH, func.name
+                ),
+                line,
+                column,
+            });
+        }
+
+        let call_env = Environment::new_child(Rc::clone(&func.closure));
+        {
+            let mut env_mut = call_env.borrow_mut();
+            if let Some(inst) = receiver {
+                env_mut.define("$self", Value::Instance(inst));
+            }
+            for (param, value) in func.params.iter().zip(arg_values) {
+                env_mut.define(param.clone(), value);
+            }
+        }
+
+        self.call_depth += 1;
+        let flow = self.execute_block(&func.body, call_env);
+        self.call_depth -= 1;
+
+        match flow? {
+            Flow::Return(val, _, _) => Ok(val),
+            Flow::None(_) => Ok(Value::Null),
+            Flow::Break(line, column) => Err(RuntimeError {
+                message: "'break' can only be used inside a loop.".to_string(),
+                line,
+                column,
+            }),
+            Flow::Continue(line, column) => Err(RuntimeError {
+                message: "'continue' can only be used inside a loop.".to_string(),
                 line,
                 column,
             }),

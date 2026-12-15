@@ -95,11 +95,15 @@ pub enum Instruction {
     GreaterEqual,
     In,
 
-    // Containers & indexing
+    // Containers, indexing & properties
     BuildList(u16),
     BuildDict(u16),
     GetIndex,
     SetIndex,
+    GetProp(u16),
+    SetProp(u16),
+    BuildTuple(u16),
+    Unpack(u16),
 
     // Control flow & iteration
     Jump(u32),
@@ -113,10 +117,20 @@ pub enum Instruction {
         exit_target: u32,
     },
 
-    // Functions & calls
+    // Functions, classes & calls
     Closure(u16),
     Call(u16),
     Return,
+    BuildClass {
+        name_idx: u16,
+        method_count: u16,
+        has_super: bool,
+    },
+    GetSuper(u16),
+    BuildModule {
+        name_idx: u16,
+        export_count: u16,
+    },
 
     // Error handling & I/O
     PushTry(u32),
@@ -300,11 +314,16 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
             }
             Instruction::DefineGlobal(idx)
             | Instruction::LoadGlobal(idx)
-            | Instruction::StoreGlobal(idx) => match chunk.constants.get(idx as usize) {
+            | Instruction::StoreGlobal(idx)
+            | Instruction::GetProp(idx)
+            | Instruction::SetProp(idx)
+            | Instruction::GetSuper(idx)
+            | Instruction::BuildClass { name_idx: idx, .. }
+            | Instruction::BuildModule { name_idx: idx, .. } => match chunk.constants.get(idx as usize) {
                 Some(Constant::String(_)) => {}
                 _ => {
                     return Err(BytecodeError::ValidationError(format!(
-                        "Chunk '{}' offset {}: global name constant {} is not a String.",
+                        "Chunk '{}' offset {}: name constant {} is not a String.",
                         chunk.name, offset, idx
                     )))
                 }
@@ -481,6 +500,22 @@ fn encode_instruction(inst: Instruction, out: &mut Vec<u8>) {
         }
         Instruction::GetIndex => out.push(0x42),
         Instruction::SetIndex => out.push(0x43),
+        Instruction::GetProp(i) => {
+            out.push(0x44);
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        Instruction::SetProp(i) => {
+            out.push(0x45);
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        Instruction::BuildTuple(n) => {
+            out.push(0x46);
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        Instruction::Unpack(n) => {
+            out.push(0x47);
+            out.extend_from_slice(&n.to_le_bytes());
+        }
         Instruction::Jump(t) => {
             out.push(0x50);
             out.extend_from_slice(&t.to_le_bytes());
@@ -517,6 +552,28 @@ fn encode_instruction(inst: Instruction, out: &mut Vec<u8>) {
             out.extend_from_slice(&argc.to_le_bytes());
         }
         Instruction::Return => out.push(0x62),
+        Instruction::BuildClass {
+            name_idx,
+            method_count,
+            has_super,
+        } => {
+            out.push(0x63);
+            out.extend_from_slice(&name_idx.to_le_bytes());
+            out.extend_from_slice(&method_count.to_le_bytes());
+            out.push(if has_super { 1 } else { 0 });
+        }
+        Instruction::GetSuper(i) => {
+            out.push(0x64);
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        Instruction::BuildModule {
+            name_idx,
+            export_count,
+        } => {
+            out.push(0x65);
+            out.extend_from_slice(&name_idx.to_le_bytes());
+            out.extend_from_slice(&export_count.to_le_bytes());
+        }
         Instruction::PushTry(t) => {
             out.push(0x70);
             out.extend_from_slice(&t.to_le_bytes());
@@ -687,6 +744,10 @@ fn decode_instruction(reader: &mut ByteReader<'_>) -> Result<Instruction, Byteco
         0x41 => Instruction::BuildDict(reader.read_u16()?),
         0x42 => Instruction::GetIndex,
         0x43 => Instruction::SetIndex,
+        0x44 => Instruction::GetProp(reader.read_u16()?),
+        0x45 => Instruction::SetProp(reader.read_u16()?),
+        0x46 => Instruction::BuildTuple(reader.read_u16()?),
+        0x47 => Instruction::Unpack(reader.read_u16()?),
         0x50 => Instruction::Jump(reader.read_u32()?),
         0x51 => Instruction::JumpIfFalse(reader.read_u32()?),
         0x52 => Instruction::JumpIfFalsePeek(reader.read_u32()?),
@@ -700,6 +761,30 @@ fn decode_instruction(reader: &mut ByteReader<'_>) -> Result<Instruction, Byteco
         0x60 => Instruction::Closure(reader.read_u16()?),
         0x61 => Instruction::Call(reader.read_u16()?),
         0x62 => Instruction::Return,
+        0x63 => {
+            let name_idx = reader.read_u16()?;
+            let method_count = reader.read_u16()?;
+            let has_super = match reader.read_u8()? {
+                0 => false,
+                1 => true,
+                other => {
+                    return Err(BytecodeError::CorruptData(format!(
+                        "Invalid BuildClass has_super flag: {}",
+                        other
+                    )))
+                }
+            };
+            Instruction::BuildClass {
+                name_idx,
+                method_count,
+                has_super,
+            }
+        }
+        0x64 => Instruction::GetSuper(reader.read_u16()?),
+        0x65 => Instruction::BuildModule {
+            name_idx: reader.read_u16()?,
+            export_count: reader.read_u16()?,
+        },
         0x70 => Instruction::PushTry(reader.read_u32()?),
         0x71 => Instruction::PopTry,
         0x72 => Instruction::Print,
@@ -802,6 +887,10 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
         Instruction::BuildDict(n) => format!("BUILD_DICT       {}", n),
         Instruction::GetIndex => "GET_INDEX".to_string(),
         Instruction::SetIndex => "SET_INDEX".to_string(),
+        Instruction::GetProp(i) => format!("GET_PROP         {}", const_label(i)),
+        Instruction::SetProp(i) => format!("SET_PROP         {}", const_label(i)),
+        Instruction::BuildTuple(n) => format!("BUILD_TUPLE      {}", n),
+        Instruction::Unpack(n) => format!("UNPACK           {}", n),
         Instruction::Jump(t) => format!("JUMP             -> {:04}", t),
         Instruction::JumpIfFalse(t) => format!("JUMP_IF_FALSE    -> {:04}", t),
         Instruction::JumpIfFalsePeek(t) => format!("JUMP_FALSE_PEEK  -> {:04}", t),
@@ -818,6 +907,25 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
         Instruction::Closure(i) => format!("CLOSURE          {}", const_label(i)),
         Instruction::Call(argc) => format!("CALL             {}", argc),
         Instruction::Return => "RETURN".to_string(),
+        Instruction::BuildClass {
+            name_idx,
+            method_count,
+            has_super,
+        } => format!(
+            "BUILD_CLASS      {} (methods={}, super={})",
+            const_label(name_idx),
+            method_count,
+            has_super
+        ),
+        Instruction::GetSuper(i) => format!("GET_SUPER        {}", const_label(i)),
+        Instruction::BuildModule {
+            name_idx,
+            export_count,
+        } => format!(
+            "BUILD_MODULE     {} (exports={})",
+            const_label(name_idx),
+            export_count
+        ),
         Instruction::PushTry(t) => format!("PUSH_TRY         -> {:04}", t),
         Instruction::PopTry => "POP_TRY".to_string(),
         Instruction::Print => "PRINT".to_string(),

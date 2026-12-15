@@ -1,0 +1,51 @@
+# Likha v1.0.0 OOP Playground — Classes, Methods, Inheritance & `super`
+
+class BankAccount:
+    fn init(self, owner, balance):
+        self.owner = owner
+        self.balance = balance
+        self.history = []
+
+    fn deposit(self, amount):
+        if amount <= 0:
+            print("Deposit must be positive.")
+            return
+        self.balance += amount
+        push(self.history, ("deposit", amount))
+
+    fn withdraw(self, amount):
+        if amount > self.balance:
+            print("Insufficient funds for " + self.owner)
+            return false
+        self.balance -= amount
+        push(self.history, ("withdraw", amount))
+        return true
+
+    fn summary(self):
+        return self.owner + " | Balance: " + str(self.balance)
+
+class SavingsAccount(BankAccount):
+    fn init(self, owner, balance, rate):
+        super.init(owner, balance)
+        self.rate = rate
+
+    fn apply_interest(self):
+        let interest = self.balance * self.rate
+        self.balance += interest
+        push(self.history, ("interest", interest))
+
+    fn summary(self):
+        return super.summary() + " | Rate: " + str(self.rate * 100) + "%"
+
+let acc = SavingsAccount("Romar", 1000, 0.05)
+acc.deposit(500)
+acc.withdraw(200)
+acc.apply_interest()
+
+print(acc.summary())
+print("Is SavingsAccount? " + str(is_instance(acc, SavingsAccount)))
+print("Is BankAccount?    " + str(is_instance(acc, BankAccount)))
+
+print("Transaction history:")
+for (kind, amount) in acc.history:
+    print("  - " + kind + ": " + str(amount))

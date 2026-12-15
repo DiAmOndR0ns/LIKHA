@@ -1,8 +1,8 @@
 # Likha — Language Specification
 
-**Version:** 0.3.0  
+**Version:** 1.0.0  
 **Implementation:** Rust  
-**Execution model:** Tree-walk interpreter (Bytecode VM & LLVM backend planned)  
+**Execution model:** Tree-walk interpreter, Stack Bytecode VM (`.lbc`), Standalone Native Executables (`--emit exe`), & LLVM IR (`--emit ll`)  
 **Typing:** Dynamic  
 **Syntax family:** Python-inspired  
 **Purpose:** General-purpose  
@@ -142,4 +142,6 @@ No classes, imports, modules, file I/O, networking, concurrency, native compilat
 7. [x] Compatibility and robustness testing (`tests/robustness_integration.rs`).
 8. [x] v0.2.0 expansion: `return`, `elif`, `and`/`or`, `%`, `for..in`, `break`/`continue`, mutable lists & indexing, and built-ins (`len`, `str`, `num`, `type_of`, `range`, `push`, `pop`, `input`).
 9. [x] v0.3.0 expansion: Likha identity, insertion-ordered dictionaries (`{}`), inline lambdas (`fn(x): expr`), `in` membership operator, compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`), `try`/`catch` error handling, standard built-ins (`keys`, `values`, `remove`, `split`, `join`, `abs`, `min`, `max`), and semantic analysis (`src/sema.rs`, `likha check`).
-10. [ ] v0.4.0+ compiler pipeline: IR, `.lbc` bytecode compiler & disassembler, Likha VM, and cross-platform LLVM native compilation (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+10. [x] v0.4.0–v0.6.0: Bytecode ISA, `.lbc` compiler + `--release` constant folding, Stack VM, shared runtime, CLI (`check`, `build`, `disasm`, `run --vm`, `clean`), and cross-platform CI.
+11. [x] v0.7.0–v0.8.0: Standalone native executables (`--emit exe`), target-aware LLVM IR (`--emit ll`/`llvm-exe`), multi-file `import` modules, file I/O & system/string built-ins, and GitHub Release workflow.
+12. [x] v0.9.0–v1.0.0: Native OOP (`class`, `self`, `.`, bound methods, inheritance, `super`, `is_instance`), immutable tuples (`()`, `(x,)`, `(a, b)`), destructuring (`let (a, b) = ...`, `for (k, v) in ...`), and 31 standard built-ins.

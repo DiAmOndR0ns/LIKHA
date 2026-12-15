@@ -1,6 +1,7 @@
 use crate::compiler::CompileError;
 use crate::interpreter::RuntimeError;
 use crate::lexer::LexError;
+use crate::llvm_ir::LlvmError;
 use crate::parser::ParseError;
 use crate::sema::SemanticError;
 
@@ -74,6 +75,17 @@ pub fn format_compile_error(source: &str, file_name: Option<&str>, error: &Compi
         source,
         file_name,
         "Compile error",
+        error.line,
+        error.column,
+        &error.message,
+    )
+}
+
+pub fn format_llvm_error(source: &str, file_name: Option<&str>, error: &LlvmError) -> String {
+    format_diagnostic(
+        source,
+        file_name,
+        "LLVM codegen error",
         error.line,
         error.column,
         &error.message,

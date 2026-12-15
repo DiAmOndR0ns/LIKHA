@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::bytecode::{BytecodeModule, Constant, Instruction};
+use crate::http;
 use crate::interpreter::RuntimeError;
 use crate::runtime;
-use crate::value::{Builtin, ClosureValue, UpvalueRef, UpvalueState, Value};
+use crate::value::{Builtin, ClassValue, ClosureValue, InstanceValue, UpvalueRef, UpvalueState, Value};
 
 const MAX_VM_FRAMES: usize = 256;
 
@@ -15,6 +16,7 @@ struct CallFrame {
     closure: Rc<ClosureValue>,
     ip: usize,
     base: usize,
+    return_override: Option<Value>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +90,7 @@ impl<W: Write> Vm<W> {
             closure: main_closure,
             ip: 0,
             base: 0,
+            return_override: None,
         });
 
         loop {
@@ -276,6 +279,31 @@ impl<W: Write> Vm<W> {
                 let target = self.pop(line, column)?;
                 runtime::set_index(target, index, value, line, column)?;
             }
+            Instruction::GetProp(idx) => {
+                let name = expect_const_name(&chunk.constants[idx as usize]);
+                let obj = self.pop(line, column)?;
+                let val = runtime::get_property(obj, name, line, column)?;
+                self.stack.push(val);
+            }
+            Instruction::SetProp(idx) => {
+                let name = expect_const_name(&chunk.constants[idx as usize]);
+                let value = self.pop(line, column)?;
+                let obj = self.pop(line, column)?;
+                runtime::set_property(obj, name, value, line, column)?;
+            }
+            Instruction::BuildTuple(n) => {
+                let n = n as usize;
+                let start = self.stack.len() - n;
+                let items: Vec<Value> = self.stack.drain(start..).collect();
+                self.stack.push(Value::new_tuple(items));
+            }
+            Instruction::Unpack(n) => {
+                let seq = self.pop(line, column)?;
+                let items = runtime::unpack_sequence(seq, n as usize, line, column)?;
+                for item in items {
+                    self.stack.push(item);
+                }
+            }
             Instruction::Jump(target) => {
                 self.frames[frame_idx].ip = target as usize;
             }
@@ -348,70 +376,105 @@ impl<W: Write> Vm<W> {
                 }));
             }
             Instruction::Call(argc) => {
-                let argc = argc as usize;
-                let callee_idx = self.stack.len() - argc - 1;
-                let callee = self.stack[callee_idx].clone();
-                match callee {
-                    Value::Builtin(builtin) => {
-                        let args: Vec<Value> = self.stack.drain(callee_idx + 1..).collect();
-                        self.stack.pop(); // pop callee
-                        let res = runtime::call_builtin(
-                            builtin,
-                            args,
-                            &mut *self.input,
-                            &mut self.output,
-                            line,
-                            column,
-                        )?;
-                        self.stack.push(res);
-                    }
-                    Value::Closure(callee_closure) => {
-                        if argc != callee_closure.chunk.arity as usize {
+                self.dispatch_call(argc as usize, line, column)?;
+            }
+            Instruction::BuildModule {
+                name_idx,
+                export_count,
+            } => {
+                let mod_name = expect_const_name(&chunk.constants[name_idx as usize]).to_string();
+                let count = export_count as usize;
+                let start = self.stack.len() - (count * 2);
+                let flat: Vec<Value> = self.stack.drain(start..).collect();
+                let mut exports = HashMap::with_capacity(count);
+                let mut iter = flat.into_iter();
+                while let (Some(k_val), Some(v_val)) = (iter.next(), iter.next()) {
+                    let key = match k_val {
+                        Value::String(s) => s,
+                        _ => {
                             return Err(RuntimeError {
-                                message: format!(
-                                    "Function '{}' expects {} argument(s), got {}.",
-                                    callee_closure.chunk.name, callee_closure.chunk.arity, argc
-                                ),
+                                message: "Corrupt bytecode: expected String module export name."
+                                    .to_string(),
                                 line,
                                 column,
-                            });
+                            })
                         }
-                        if self.frames.len() >= MAX_VM_FRAMES {
-                            return Err(RuntimeError {
-                                message: format!(
-                                    "Maximum call depth ({}) exceeded while calling '{}'.",
-                                    MAX_VM_FRAMES, callee_closure.chunk.name
-                                ),
-                                line,
-                                column,
-                            });
-                        }
-                        self.frames.push(CallFrame {
-                            closure: callee_closure,
-                            ip: 0,
-                            base: callee_idx + 1,
-                        });
-                    }
-                    other => {
-                        return Err(RuntimeError {
-                            message: format!("Cannot call value of type {}.", other.type_name()),
-                            line,
-                            column,
-                        })
-                    }
+                    };
+                    exports.insert(key, v_val);
                 }
+                self.stack.push(Value::new_module(mod_name, exports));
+            }
+            Instruction::BuildClass {
+                name_idx,
+                method_count,
+                has_super,
+            } => {
+                let class_name = expect_const_name(&chunk.constants[name_idx as usize]).to_string();
+                let count = method_count as usize;
+                let pair_start = self.stack.len() - (count * 2);
+                let flat: Vec<Value> = self.stack.drain(pair_start..).collect();
+                let mut methods = HashMap::with_capacity(count);
+                let mut iter = flat.into_iter();
+                while let (Some(name_val), Some(method_val)) = (iter.next(), iter.next()) {
+                    let m_name = match name_val {
+                        Value::String(s) => s,
+                        _ => {
+                            return Err(RuntimeError {
+                                message: "Corrupt bytecode: expected String method name."
+                                    .to_string(),
+                                line,
+                                column,
+                            })
+                        }
+                    };
+                    methods.insert(m_name, method_val);
+                }
+
+                let superclass = if has_super {
+                    let parent_val = self.pop(line, column)?;
+                    match parent_val {
+                        Value::Class(cls) => Some(cls),
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!(
+                                    "Superclass must be a Class, found {}.",
+                                    other.type_name()
+                                ),
+                                line,
+                                column,
+                            })
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                self.stack.push(Value::new_class(ClassValue {
+                    name: class_name,
+                    superclass,
+                    methods,
+                }));
+            }
+            Instruction::GetSuper(idx) => {
+                let method_name = expect_const_name(&chunk.constants[idx as usize]);
+                let superclass = self.pop(line, column)?;
+                let receiver = self.pop(line, column)?;
+                let bound =
+                    runtime::get_super_method(receiver, superclass, method_name, line, column)?;
+                self.stack.push(bound);
             }
             Instruction::Return => {
                 let ret_val = self.pop(line, column)?;
                 let finished = self.frames.pop().expect("call frame underflow");
                 self.close_upvalues_from(finished.base);
+                let final_val = finished.return_override.unwrap_or(ret_val);
                 if self.frames.is_empty() {
                     self.stack.clear();
-                    return Ok(Some(ret_val));
+                    return Ok(Some(final_val));
                 }
                 // Drop locals, arguments, and the callee slot at `finished.base - 1`.
                 self.stack.truncate(finished.base - 1);
-                self.stack.push(ret_val);
+                self.stack.push(final_val);
             }
             Instruction::PushTry(target) => {
                 self.try_handlers.push(TryHandler {
@@ -434,6 +497,246 @@ impl<W: Write> Vm<W> {
         }
 
         Ok(None)
+    }
+
+    fn dispatch_call(&mut self, argc: usize, line: usize, column: usize) -> Result<(), RuntimeError> {
+        let callee_idx = self.stack.len() - argc - 1;
+        let callee = self.stack[callee_idx].clone();
+        match callee {
+            Value::Builtin(Builtin::HttpServe) => {
+                let args: Vec<Value> = self.stack.drain(callee_idx + 1..).collect();
+                self.stack.pop(); // pop callee
+                let (addr, handler, max_requests) =
+                    runtime::parse_http_serve_args(&args, line, column)?;
+                http::serve_http(
+                    &addr,
+                    max_requests,
+                    |req_val| self.invoke_value_sync(handler.clone(), vec![req_val], line, column),
+                    line,
+                    column,
+                )?;
+                self.stack.push(Value::Null);
+            }
+            Value::Builtin(builtin) => {
+                let args: Vec<Value> = self.stack.drain(callee_idx + 1..).collect();
+                self.stack.pop(); // pop callee
+                let res = runtime::call_builtin(
+                    builtin,
+                    args,
+                    &mut *self.input,
+                    &mut self.output,
+                    line,
+                    column,
+                )?;
+                self.stack.push(res);
+            }
+            Value::Closure(callee_closure) => {
+                if argc != callee_closure.chunk.arity as usize {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "Function '{}' expects {} argument(s), got {}.",
+                            callee_closure.chunk.name, callee_closure.chunk.arity, argc
+                        ),
+                        line,
+                        column,
+                    });
+                }
+                if self.frames.len() >= MAX_VM_FRAMES {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "Maximum call depth ({}) exceeded while calling '{}'.",
+                            MAX_VM_FRAMES, callee_closure.chunk.name
+                        ),
+                        line,
+                        column,
+                    });
+                }
+                self.frames.push(CallFrame {
+                    closure: callee_closure,
+                    ip: 0,
+                    base: callee_idx + 1,
+                    return_override: None,
+                });
+            }
+            Value::BoundMethod(bm) => {
+                let method_closure = match &bm.method {
+                    Value::Closure(c) => Rc::clone(c),
+                    other => {
+                        return Err(RuntimeError {
+                            message: format!(
+                                "Cannot invoke bound method backed by {}.",
+                                other.type_name()
+                            ),
+                            line,
+                            column,
+                        })
+                    }
+                };
+                let new_argc = argc + 1;
+                if new_argc != method_closure.chunk.arity as usize {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "Method '{}' expects {} argument(s), got {}.",
+                            bm.name,
+                            method_closure.chunk.arity.saturating_sub(1),
+                            argc
+                        ),
+                        line,
+                        column,
+                    });
+                }
+                if self.frames.len() >= MAX_VM_FRAMES {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "Maximum call depth ({}) exceeded while calling '{}'.",
+                            MAX_VM_FRAMES, bm.name
+                        ),
+                        line,
+                        column,
+                    });
+                }
+                self.stack[callee_idx] = Value::Closure(Rc::clone(&method_closure));
+                self.stack
+                    .insert(callee_idx + 1, Value::Instance(Rc::clone(&bm.receiver)));
+                self.frames.push(CallFrame {
+                    closure: method_closure,
+                    ip: 0,
+                    base: callee_idx + 1,
+                    return_override: None,
+                });
+            }
+            Value::Class(class) => {
+                let inst = Rc::new(InstanceValue::new(Rc::clone(&class)));
+                if let Some(init_val) = class.find_method("init") {
+                    let init_closure = match init_val {
+                        Value::Closure(c) => c,
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!(
+                                    "Constructor 'init' on '{}' is not callable ({}).",
+                                    class.name,
+                                    other.type_name()
+                                ),
+                                line,
+                                column,
+                            })
+                        }
+                    };
+                    let new_argc = argc + 1;
+                    if new_argc != init_closure.chunk.arity as usize {
+                        return Err(RuntimeError {
+                            message: format!(
+                                "Class '{}' constructor 'init' expects {} argument(s), got {}.",
+                                class.name,
+                                init_closure.chunk.arity.saturating_sub(1),
+                                argc
+                            ),
+                            line,
+                            column,
+                        });
+                    }
+                    if self.frames.len() >= MAX_VM_FRAMES {
+                        return Err(RuntimeError {
+                            message: format!(
+                                "Maximum call depth ({}) exceeded while calling '{}.init'.",
+                                MAX_VM_FRAMES, class.name
+                            ),
+                            line,
+                            column,
+                        });
+                    }
+                    self.stack[callee_idx] = Value::Closure(Rc::clone(&init_closure));
+                    self.stack
+                        .insert(callee_idx + 1, Value::Instance(Rc::clone(&inst)));
+                    self.frames.push(CallFrame {
+                        closure: init_closure,
+                        ip: 0,
+                        base: callee_idx + 1,
+                        return_override: Some(Value::Instance(inst)),
+                    });
+                } else {
+                    if argc != 0 {
+                        return Err(RuntimeError {
+                            message: format!(
+                                "Class '{}' takes 0 arguments (no 'init' method), got {}.",
+                                class.name, argc
+                            ),
+                            line,
+                            column,
+                        });
+                    }
+                    self.stack.truncate(callee_idx);
+                    self.stack.push(Value::Instance(inst));
+                }
+            }
+            other => {
+                return Err(RuntimeError {
+                    message: format!("Cannot call value of type {}.", other.type_name()),
+                    line,
+                    column,
+                })
+            }
+        }
+        Ok(())
+    }
+
+    fn invoke_value_sync(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        line: usize,
+        column: usize,
+    ) -> Result<Value, RuntimeError> {
+        let target_depth = self.frames.len();
+        let saved_stack_len = self.stack.len();
+        let saved_try_len = self.try_handlers.len();
+
+        let argc = args.len();
+        self.stack.push(callee);
+        for arg in args {
+            self.stack.push(arg);
+        }
+
+        if let Err(err) = self.dispatch_call(argc, line, column) {
+            self.frames.truncate(target_depth);
+            self.try_handlers.truncate(saved_try_len);
+            self.close_upvalues_from(saved_stack_len);
+            self.stack.truncate(saved_stack_len);
+            return Err(err);
+        }
+
+        if self.frames.len() == target_depth {
+            return self.pop(line, column);
+        }
+
+        loop {
+            match self.step() {
+                Ok(Some(ret_val)) => return Ok(ret_val),
+                Ok(None) => {
+                    if self.frames.len() == target_depth {
+                        return self.pop(line, column);
+                    }
+                }
+                Err(err) => {
+                    if let Some(handler) = self.try_handlers.last().copied() {
+                        if handler.frame_index >= target_depth {
+                            self.try_handlers.pop();
+                            self.frames.truncate(handler.frame_index + 1);
+                            self.close_upvalues_from(handler.stack_depth);
+                            self.stack.truncate(handler.stack_depth);
+                            self.stack.push(Value::String(err.message));
+                            self.frames[handler.frame_index].ip = handler.catch_ip;
+                            continue;
+                        }
+                    }
+                    self.frames.truncate(target_depth);
+                    self.try_handlers.truncate(saved_try_len);
+                    self.close_upvalues_from(saved_stack_len);
+                    self.stack.truncate(saved_stack_len);
+                    return Err(err);
+                }
+            }
+        }
     }
 
     fn binary_op(&mut self, op: BinaryOp, line: usize, column: usize) -> Result<(), RuntimeError> {

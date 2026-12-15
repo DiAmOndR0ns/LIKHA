@@ -1,0 +1,12 @@
+# Reusable Likha module imported by v08_modules_demo.src
+let PI = 3.14159
+
+fn square(x):
+    return x * x
+
+fn clamp(val, lo, hi):
+    if val < lo:
+        return lo
+    elif val > hi:
+        return hi
+    return val

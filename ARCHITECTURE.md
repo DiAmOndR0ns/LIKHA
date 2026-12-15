@@ -1,10 +1,10 @@
 # LIKHA — Compiler Architecture and Cross-Platform Development Blueprint
 
 **Project:** Likha Programming Language  
-**Current Version:** v0.6.0  
+**Current Version:** v1.1.0  
 **Implementation Language:** Rust  
 **Language Type:** Dynamically typed, general-purpose programming language  
-**Execution Model:** Dual engine — Tree-walk interpreter (`src/interpreter.rs`) & Stack Bytecode VM (`src/vm.rs`)  
+**Execution Model:** Tree-walk interpreter (`src/interpreter.rs`), Stack Bytecode VM (`src/vm.rs`), Standalone Native Executables (`src/native.rs`), & LLVM IR Backend (`src/llvm_ir.rs`)  
 **Source File Extension:** `.src`  
 **Compiled Bytecode Extension:** `.lbc`  
 **Motto:** *Write once. Build anywhere.*
@@ -30,7 +30,7 @@ Source Code (.src)
         └─▶ 4. Bytecode Compiler & .lbc Format (src/bytecode.rs, src/compiler.rs) [Done — v0.4.0]
               ├─▶ 5. Likha Virtual Machine (src/vm.rs, src/runtime.rs)            [Done — v0.5.0]
               ├─▶ 6. Compiler CLI & Cross-Platform CI (main.rs, ci.yml)           [Done — v0.6.0]
-              └─▶ 7. Native Backend (LLVM → PE/ELF/Mach-O)                        [Next — v0.7.0+]
+              └─▶ 7. Native Executables & LLVM IR (native.rs, llvm_ir.rs)         [Done — v0.7.0]
 ```
 
 The frontend (lexer, parser, AST, semantic analyzer) remains strictly platform-independent.
@@ -98,10 +98,10 @@ likha/
 | `likha ast <file.src>` | Print parsed AST | Implemented |
 | `likha repl` (or `likha`) | Start interactive REPL | Implemented |
 | `likha --version` / `--help` | Display version and usage | Implemented |
-| `likha build <file.src>` | Compile to `.lbc` bytecode (`-o`, `--release`) | Implemented |
+| `likha build <file.src>` | Compile to `.lbc`, standalone native exe (`--emit exe`), or LLVM IR (`--emit ll`/`llvm-exe`) | Implemented |
 | `likha disasm <file.lbc>` | Disassemble `.lbc` (or `.src`) bytecode instructions | Implemented |
-| `likha target list` | List available and planned compilation targets | Implemented |
-| `likha clean` | Remove generated `.lbc` bytecode artifacts | Implemented |
+| `likha target list` | List available and cross-platform compilation targets | Implemented |
+| `likha clean` | Remove generated `.lbc` and `.ll` build artifacts | Implemented |
 
 ---
 
@@ -115,6 +115,8 @@ likha/
 | v0.4.0 | Compiler foundations: bytecode ISA, compiler, `.lbc` format, `build`, `disasm`, `target list` | Done |
 | v0.5.0 | Likha Virtual Machine (`src/vm.rs`, shared `src/runtime.rs`, interpreter parity suite) | Done |
 | v0.6.0 | Compiler CLI (`run <.lbc>`, `run --vm`, `clean`) & Windows/Linux/macOS CI | Done |
-| v0.7.0 | Native backend (initial LLVM integration) | Next |
-| v0.8.0 | Cross-platform compilation (Windows, Linux, macOS + CI matrix) | Planned |
-| v1.0.0 | Stable language, bytecode, and runtime specification | Planned |
+| v0.7.0 | Native compilation: standalone native executables (`--emit exe`), target triples, & LLVM IR backend (`--emit ll`/`llvm-exe`) | Done |
+| v0.8.0 | Modules (`import`), file I/O & system/string built-ins (`read_file`, `write_file`, `args`, `slice`, etc.), & cross-platform GitHub Release workflow | Done |
+| v0.9.0 | Native OOP: `class`, `init(self, ...)`, `.` property/method access, bound methods, single inheritance, `super`, & `is_instance` across Interpreter + VM + Native `.exe` | Done |
+| v1.0.0 | Stable v1.0.0: Immutable tuples (`()`, `(x,)`, `(a, b)`), tuple/list destructuring (`let (a, b) = ...`, `for (k, v) in ...`), `items`/`enumerate`/`tuple`/`list` built-ins, & finalized language/runtime specification | Done |
+| v1.1.0 | Scripting & Backend Stdlib: Namespaced modules (`import "..." as alias`), zero-dep JSON (`json_parse`, `json_stringify`), OS/shell helpers (`cwd`, `list_dir`, `make_dir`, `delete_file`, `time_ms`, `sleep`, `shell`), & built-in HTTP/1.1 server (`http_serve`) across Interpreter + VM + Standalone `.exe` | Done |

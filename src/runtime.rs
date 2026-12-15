@@ -1,8 +1,14 @@
+use std::fs;
 use std::io::{BufRead, Write};
+use std::path::Path;
+use std::process::Command;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::interpreter::RuntimeError;
-use crate::value::{Builtin, Value};
+use crate::json;
+use crate::value::{Builtin, ClassValue, Value};
 
 const MAX_RANGE_LEN: usize = 1_000_000;
 
@@ -40,6 +46,12 @@ pub fn eval_binary(
                 let mut combined = a.borrow().clone();
                 combined.extend(b.borrow().iter().cloned());
                 Ok(Value::new_list(combined))
+            }
+            (Value::Tuple(a), Value::Tuple(b)) => {
+                let mut combined = Vec::with_capacity(a.len() + b.len());
+                combined.extend(a.iter().cloned());
+                combined.extend(b.iter().cloned());
+                Ok(Value::new_tuple(combined))
             }
             (l, r) => Err(RuntimeError {
                 message: format!("Cannot add {} and {}.", l.type_name(), r.type_name()),
@@ -103,6 +115,7 @@ pub fn eval_binary(
         }
         BinaryOp::In => match right {
             Value::List(items) => Ok(Value::Bool(items.borrow().iter().any(|x| x == &left))),
+            Value::Tuple(items) => Ok(Value::Bool(items.iter().any(|x| x == &left))),
             Value::String(haystack) => match left {
                 Value::String(needle) => Ok(Value::Bool(haystack.contains(&needle))),
                 other => Err(RuntimeError {
@@ -200,6 +213,10 @@ pub fn get_index(
             let idx = resolve_index(borrowed.len(), &index, line, column)?;
             Ok(borrowed[idx].clone())
         }
+        Value::Tuple(items) => {
+            let idx = resolve_index(items.len(), &index, line, column)?;
+            Ok(items[idx].clone())
+        }
         Value::String(s) => {
             let chars: Vec<char> = s.chars().collect();
             let idx = resolve_index(chars.len(), &index, line, column)?;
@@ -285,6 +302,129 @@ pub fn set_index(
     }
 }
 
+pub fn get_property(
+    object: Value,
+    name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    match object {
+        Value::Instance(inst) => {
+            if let Some(val) = inst.fields.borrow().get(name) {
+                return Ok(val.clone());
+            }
+            if let Some(method) = inst.class.find_method(name) {
+                return Ok(Value::new_bound_method(
+                    Rc::clone(&inst),
+                    method,
+                    name.to_string(),
+                ));
+            }
+            Err(RuntimeError {
+                message: format!(
+                    "Instance of '{}' has no property '{}'.",
+                    inst.class.name, name
+                ),
+                line,
+                column,
+            })
+        }
+        Value::Module(module) => module.exports.get(name).cloned().ok_or_else(|| RuntimeError {
+            message: format!("Module '{}' has no member '{}'.", module.name, name),
+            line,
+            column,
+        }),
+        other => Err(RuntimeError {
+            message: format!(
+                "Cannot access property '{}' on value of type {}.",
+                name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+pub fn set_property(
+    object: Value,
+    name: &str,
+    value: Value,
+    line: usize,
+    column: usize,
+) -> Result<(), RuntimeError> {
+    match object {
+        Value::Instance(inst) => {
+            inst.fields.borrow_mut().insert(name.to_string(), value);
+            Ok(())
+        }
+        Value::Module(module) => Err(RuntimeError {
+            message: format!(
+                "Cannot assign property '{}' directly on immutable module '{}'.",
+                name, module.name
+            ),
+            line,
+            column,
+        }),
+        other => Err(RuntimeError {
+            message: format!(
+                "Cannot set property '{}' on value of type {}.",
+                name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+pub fn get_super_method(
+    receiver: Value,
+    superclass: Value,
+    method_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    let inst = match receiver {
+        Value::Instance(inst) => inst,
+        other => {
+            return Err(RuntimeError {
+                message: format!(
+                    "'super' requires an Instance receiver ('self'), found {}.",
+                    other.type_name()
+                ),
+                line,
+                column,
+            })
+        }
+    };
+    let parent: Rc<ClassValue> = match superclass {
+        Value::Class(cls) => cls,
+        other => {
+            return Err(RuntimeError {
+                message: format!("Superclass must be a Class, found {}.", other.type_name()),
+                line,
+                column,
+            })
+        }
+    };
+    match parent.find_method(method_name) {
+        Some(method) => Ok(Value::new_bound_method(
+            inst,
+            method,
+            method_name.to_string(),
+        )),
+        None => Err(RuntimeError {
+            message: format!(
+                "Superclass '{}' has no method '{}'.",
+                parent.name, method_name
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
 pub fn make_iterable_items(
     value: Value,
     line: usize,
@@ -292,6 +432,7 @@ pub fn make_iterable_items(
 ) -> Result<Vec<Value>, RuntimeError> {
     match value {
         Value::List(items) => Ok(items.borrow().clone()),
+        Value::Tuple(items) => Ok(items.as_ref().clone()),
         Value::String(s) => Ok(s.chars().map(|c| Value::String(c.to_string())).collect()),
         Value::Dict(entries) => Ok(entries
             .borrow()
@@ -304,6 +445,38 @@ pub fn make_iterable_items(
             column,
         }),
     }
+}
+
+pub fn unpack_sequence(
+    value: Value,
+    expected_len: usize,
+    line: usize,
+    column: usize,
+) -> Result<Vec<Value>, RuntimeError> {
+    let (kind, items) = match value {
+        Value::Tuple(items) => ("Tuple", items.as_ref().clone()),
+        Value::List(items) => ("List", items.borrow().clone()),
+        other => {
+            return Err(RuntimeError {
+                message: format!("Cannot unpack value of type {}.", other.type_name()),
+                line,
+                column,
+            })
+        }
+    };
+    if items.len() != expected_len {
+        return Err(RuntimeError {
+            message: format!(
+                "Cannot unpack {} of length {} into {} variable(s).",
+                kind,
+                items.len(),
+                expected_len
+            ),
+            line,
+            column,
+        });
+    }
+    Ok(items)
 }
 
 pub fn call_builtin<W: Write>(
@@ -328,6 +501,7 @@ pub fn call_builtin<W: Write>(
             match &args[0] {
                 Value::String(s) => Ok(Value::Number(s.chars().count() as f64)),
                 Value::List(items) => Ok(Value::Number(items.borrow().len() as f64)),
+                Value::Tuple(items) => Ok(Value::Number(items.len() as f64)),
                 Value::Dict(entries) => Ok(Value::Number(entries.borrow().len() as f64)),
                 other => Err(err(format!(
                     "len() does not support type {}.",
@@ -570,8 +744,12 @@ pub fn call_builtin<W: Write>(
                     let parts: Vec<String> = items.borrow().iter().map(Value::to_string).collect();
                     Ok(Value::String(parts.join(sep)))
                 }
+                (Value::Tuple(items), Value::String(sep)) => {
+                    let parts: Vec<String> = items.iter().map(Value::to_string).collect();
+                    Ok(Value::String(parts.join(sep)))
+                }
                 (l, r) => Err(err(format!(
-                    "join() expects (List, String), found ({}, {}).",
+                    "join() expects (List|Tuple, String), found ({}, {}).",
                     l.type_name(),
                     r.type_name()
                 ))),
@@ -591,6 +769,489 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Min => eval_extremum("min", &args, true, line, column),
         Builtin::Max => eval_extremum("max", &args, false, line, column),
+        Builtin::ReadFile => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "read_file() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => fs::read_to_string(path)
+                    .map(Value::String)
+                    .map_err(|e| err(format!("Could not read file '{}': {}", path, e))),
+                other => Err(err(format!(
+                    "read_file() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::WriteFile => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "write_file() expects 2 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => {
+                    let content = args[1].to_string();
+                    fs::write(path, content)
+                        .map(|_| Value::Null)
+                        .map_err(|e| err(format!("Could not write file '{}': {}", path, e)))
+                }
+                other => Err(err(format!(
+                    "write_file() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::FileExists => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "file_exists() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => Ok(Value::Bool(Path::new(path).exists())),
+                other => Err(err(format!(
+                    "file_exists() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Args => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "args() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            let cli_args: Vec<Value> = std::env::args().skip(1).map(Value::String).collect();
+            Ok(Value::new_list(cli_args))
+        }
+        Builtin::EnvGet => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "env_get() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(name) => match std::env::var(name) {
+                    Ok(val) => Ok(Value::String(val)),
+                    Err(_) => Ok(Value::Null),
+                },
+                other => Err(err(format!(
+                    "env_get() expects a String variable name, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Slice => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "slice() expects 2 or 3 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            let start_raw = expect_int(&args[1], "slice", line, column)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let borrowed = items.borrow();
+                    let len = borrowed.len();
+                    let end_raw = if args.len() == 3 {
+                        expect_int(&args[2], "slice", line, column)?
+                    } else {
+                        len as i64
+                    };
+                    let (start, end) = clamp_slice_bounds(len, start_raw, end_raw);
+                    Ok(Value::new_list(borrowed[start..end].to_vec()))
+                }
+                Value::Tuple(items) => {
+                    let len = items.len();
+                    let end_raw = if args.len() == 3 {
+                        expect_int(&args[2], "slice", line, column)?
+                    } else {
+                        len as i64
+                    };
+                    let (start, end) = clamp_slice_bounds(len, start_raw, end_raw);
+                    Ok(Value::new_tuple(items[start..end].to_vec()))
+                }
+                Value::String(s) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let len = chars.len();
+                    let end_raw = if args.len() == 3 {
+                        expect_int(&args[2], "slice", line, column)?
+                    } else {
+                        len as i64
+                    };
+                    let (start, end) = clamp_slice_bounds(len, start_raw, end_raw);
+                    let sliced: String = chars[start..end].iter().collect();
+                    Ok(Value::String(sliced))
+                }
+                other => Err(err(format!(
+                    "slice() expects a List or String, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Trim => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "trim() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(s) => Ok(Value::String(s.trim().to_string())),
+                other => Err(err(format!(
+                    "trim() expects a String, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Upper => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "upper() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(s) => Ok(Value::String(s.to_uppercase())),
+                other => Err(err(format!(
+                    "upper() expects a String, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Lower => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "lower() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(s) => Ok(Value::String(s.to_lowercase())),
+                other => Err(err(format!(
+                    "lower() expects a String, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Replace => {
+            if args.len() != 3 {
+                return Err(err(format!(
+                    "replace() expects 3 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            match (&args[0], &args[1], &args[2]) {
+                (Value::String(s), Value::String(from), Value::String(to)) => {
+                    Ok(Value::String(s.replace(from.as_str(), to.as_str())))
+                }
+                (a, b, c) => Err(err(format!(
+                    "replace() expects (String, String, String), found ({}, {}, {}).",
+                    a.type_name(),
+                    b.type_name(),
+                    c.type_name()
+                ))),
+            }
+        }
+        Builtin::IsInstance => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "is_instance() expects 2 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            let target_cls = match &args[1] {
+                Value::Class(cls) => cls,
+                other => {
+                    return Err(err(format!(
+                        "is_instance() expects a Class as second argument, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            match &args[0] {
+                Value::Instance(inst) => Ok(Value::Bool(inst.class.is_subclass_of(target_cls))),
+                _ => Ok(Value::Bool(false)),
+            }
+        }
+        Builtin::Items => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "items() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::Dict(entries) => {
+                    let pairs: Vec<Value> = entries
+                        .borrow()
+                        .iter()
+                        .map(|(k, v)| Value::new_tuple(vec![Value::String(k.clone()), v.clone()]))
+                        .collect();
+                    Ok(Value::new_list(pairs))
+                }
+                other => Err(err(format!(
+                    "items() expects a Dict, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Enumerate => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "enumerate() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let elems = make_iterable_items(args[0].clone(), line, column)?;
+            let pairs: Vec<Value> = elems
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| Value::new_tuple(vec![Value::Number(i as f64), v]))
+                .collect();
+            Ok(Value::new_list(pairs))
+        }
+        Builtin::Tuple => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "tuple() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let elems = make_iterable_items(args[0].clone(), line, column)?;
+            Ok(Value::new_tuple(elems))
+        }
+        Builtin::List => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "list() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let elems = make_iterable_items(args[0].clone(), line, column)?;
+            Ok(Value::new_list(elems))
+        }
+        Builtin::JsonParse => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "json_parse() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(text) => json::parse(text).map_err(err),
+                other => Err(err(format!(
+                    "json_parse() expects a String, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::JsonStringify => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "json_stringify() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            json::stringify(&args[0]).map(Value::String).map_err(err)
+        }
+        Builtin::Cwd => {
+            if !args.is_empty() {
+                return Err(err(format!("cwd() expects 0 arguments, got {}.", args.len())));
+            }
+            std::env::current_dir()
+                .map(|p| Value::String(p.to_string_lossy().to_string()))
+                .map_err(|e| err(format!("cwd() failed: {}", e)))
+        }
+        Builtin::ListDir => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "list_dir() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => {
+                    let entries = fs::read_dir(path)
+                        .map_err(|e| err(format!("Could not read directory '{}': {}", path, e)))?;
+                    let mut names: Vec<String> = Vec::new();
+                    for entry in entries {
+                        let entry =
+                            entry.map_err(|e| err(format!("Failed to read dir entry: {}", e)))?;
+                        names.push(entry.file_name().to_string_lossy().to_string());
+                    }
+                    names.sort();
+                    Ok(Value::new_list(
+                        names.into_iter().map(Value::String).collect(),
+                    ))
+                }
+                other => Err(err(format!(
+                    "list_dir() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::MakeDir => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "make_dir() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => fs::create_dir_all(path)
+                    .map(|_| Value::Null)
+                    .map_err(|e| err(format!("Could not create directory '{}': {}", path, e))),
+                other => Err(err(format!(
+                    "make_dir() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::DeleteFile => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "delete_file() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::String(path) => fs::remove_file(path)
+                    .map(|_| Value::Null)
+                    .map_err(|e| err(format!("Could not delete file '{}': {}", path, e))),
+                other => Err(err(format!(
+                    "delete_file() expects a String path, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::TimeMs => {
+            if !args.is_empty() {
+                return Err(err(format!(
+                    "time_ms() expects 0 arguments, got {}.",
+                    args.len()
+                )));
+            }
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as f64)
+                .unwrap_or(0.0);
+            Ok(Value::Number(ms))
+        }
+        Builtin::Sleep => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "sleep() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            match &args[0] {
+                Value::Number(ms) if ms.is_finite() && *ms >= 0.0 => {
+                    std::thread::sleep(Duration::from_millis(*ms as u64));
+                    Ok(Value::Null)
+                }
+                Value::Number(_) => Err(err("sleep() requires a non-negative finite Number.".into())),
+                other => Err(err(format!(
+                    "sleep() expects a Number of milliseconds, found {}.",
+                    other.type_name()
+                ))),
+            }
+        }
+        Builtin::Shell => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "shell() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let cmd_str = match &args[0] {
+                Value::String(s) => s,
+                other => {
+                    return Err(err(format!(
+                        "shell() expects a String command, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            #[cfg(windows)]
+            let output = Command::new("cmd").args(["/C", cmd_str]).output();
+            #[cfg(not(windows))]
+            let output = Command::new("sh").args(["-c", cmd_str]).output();
+
+            let out = output.map_err(|e| err(format!("shell() failed to run command: {}", e)))?;
+            let code = out.status.code().unwrap_or(-1) as f64;
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            Ok(Value::new_dict(vec![
+                ("code".to_string(), Value::Number(code)),
+                ("stdout".to_string(), Value::String(stdout)),
+                ("stderr".to_string(), Value::String(stderr)),
+            ]))
+        }
+        Builtin::HttpServe => Err(err(
+            "http_serve() must be invoked through the Likha interpreter or VM.".to_string(),
+        )),
+    }
+}
+
+pub fn parse_http_serve_args(
+    args: &[Value],
+    line: usize,
+    column: usize,
+) -> Result<(String, Value, Option<usize>), RuntimeError> {
+    let err = |message: String| RuntimeError {
+        message,
+        line,
+        column,
+    };
+    if args.len() < 2 || args.len() > 3 {
+        return Err(err(format!(
+            "http_serve() expects 2 or 3 arguments (addr, handler[, max_requests]), got {}.",
+            args.len()
+        )));
+    }
+    let addr = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => {
+            return Err(err(format!(
+                "http_serve() expects a String address as first argument, found {}.",
+                other.type_name()
+            )))
+        }
+    };
+    let handler = args[1].clone();
+    let max_requests = if args.len() == 3 {
+        let n = expect_int(&args[2], "http_serve", line, column)?;
+        if n < 1 {
+            return Err(err("http_serve() max_requests must be >= 1.".to_string()));
+        }
+        Some(n as usize)
+    } else {
+        None
+    };
+    Ok((addr, handler, max_requests))
+}
+
+fn clamp_slice_bounds(len: usize, start_raw: i64, end_raw: i64) -> (usize, usize) {
+    let len_i = len as i64;
+    let norm = |idx: i64| -> usize {
+        let adjusted = if idx < 0 { len_i + idx } else { idx };
+        adjusted.clamp(0, len_i) as usize
+    };
+    let start = norm(start_raw);
+    let end = norm(end_raw);
+    if start >= end {
+        (start, start)
+    } else {
+        (start, end)
     }
 }
 
@@ -640,6 +1301,12 @@ fn eval_extremum(
                 return Err(err(format!("{}() argument list is empty.", name)));
             }
             borrowed.clone()
+        }
+        [Value::Tuple(tuple)] => {
+            if tuple.is_empty() {
+                return Err(err(format!("{}() argument tuple is empty.", name)));
+            }
+            tuple.as_ref().clone()
         }
         [single] => return Ok(single.clone()),
         many => many.to_vec(),

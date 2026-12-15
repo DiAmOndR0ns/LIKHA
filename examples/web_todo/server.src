@@ -1,0 +1,159 @@
+# Likha v1.1.0 Full-Stack HTML + JSON Todo App
+# Run from the project root:
+#   cargo run -- run examples\web_todo\server.src
+# Then open http://127.0.0.1:8080 in your browser!
+
+fn resolve_base_dir():
+    if file_exists("index.html"):
+        return "."
+    if file_exists("examples/web_todo/index.html"):
+        return "examples/web_todo"
+    return "."
+
+class TodoApp:
+    fn init(self, base_dir):
+        self.html_path = base_dir + "/index.html"
+        self.db_path = base_dir + "/todos.json"
+        self.todos = []
+        self.next_id = 1
+        self.load()
+
+    fn load(self):
+        if file_exists(self.db_path):
+            try:
+                let raw = read_file(self.db_path)
+                let parsed = json_parse(raw)
+                self.todos = parsed["todos"]
+                self.next_id = parsed["next_id"]
+                return
+            catch err:
+                print("Warning: failed to load " + self.db_path + ": " + err)
+
+        self.todos = [
+            {"id": 1, "title": "Build a backend server in Likha", "done": true},
+            {"id": 2, "title": "Connect HTML + CSS + JS to Likha", "done": true},
+            {"id": 3, "title": "Add your own task from the browser!", "done": false},
+        ]
+        self.next_id = 4
+        self.save()
+
+    fn save(self):
+        let payload = json_stringify({
+            "next_id": self.next_id,
+            "todos": self.todos,
+        })
+        write_file(self.db_path, payload)
+
+    fn json_response(self, status, data):
+        return {
+            "status": status,
+            "headers": {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type",
+            },
+            "body": json_stringify(data),
+        }
+
+    fn html_response(self):
+        return {
+            "status": 200,
+            "headers": {"Content-Type": "text/html; charset=utf-8"},
+            "body": read_file(self.html_path),
+        }
+
+    fn handle(self, req):
+        let method = req["method"]
+        let path = req["path"]
+        print("[" + method + "] " + req["raw_path"])
+
+        if method == "OPTIONS":
+            return {
+                "status": 204,
+                "headers": {
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type",
+                },
+                "body": "",
+            }
+
+        if method == "GET" and (path == "/" or path == "/index.html"):
+            return self.html_response()
+
+        if method == "GET" and path == "/api/health":
+            return self.json_response(200, {
+                "status": "ok",
+                "engine": "Likha v1.1.0",
+                "storage": self.db_path,
+            })
+
+        if method == "GET" and path == "/api/todos":
+            return self.json_response(200, {"todos": self.todos})
+
+        if method == "POST" and path == "/api/todos":
+            try:
+                let body = json_parse(req["body"])
+                if !("title" in body):
+                    return self.json_response(400, {"error": "Missing 'title' field."})
+                let title = trim(str(body["title"]))
+                if len(title) == 0:
+                    return self.json_response(400, {"error": "Task title cannot be empty."})
+                let item = {
+                    "id": self.next_id,
+                    "title": title,
+                    "done": false,
+                }
+                self.next_id += 1
+                push(self.todos, item)
+                self.save()
+                return self.json_response(201, item)
+            catch err:
+                return self.json_response(400, {"error": err})
+
+        if method == "POST" and path == "/api/todos/toggle":
+            try:
+                let body = json_parse(req["body"])
+                let target_id = body["id"]
+                for item in self.todos:
+                    if item["id"] == target_id:
+                        item["done"] = !item["done"]
+                        self.save()
+                        return self.json_response(200, item)
+                return self.json_response(404, {"error": "Todo not found."})
+            catch err:
+                return self.json_response(400, {"error": err})
+
+        if method == "POST" and path == "/api/todos/delete":
+            try:
+                let body = json_parse(req["body"])
+                let target_id = body["id"]
+                let remaining = []
+                let removed = false
+                for item in self.todos:
+                    if item["id"] == target_id:
+                        removed = true
+                    else:
+                        push(remaining, item)
+                if !removed:
+                    return self.json_response(404, {"error": "Todo not found."})
+                self.todos = remaining
+                self.save()
+                return self.json_response(200, {"deleted": target_id})
+            catch err:
+                return self.json_response(400, {"error": err})
+
+        return self.json_response(404, {"error": "Route not found", "path": path})
+
+let base_dir = resolve_base_dir()
+let app = TodoApp(base_dir)
+let port = env_get("PORT")
+if port == null:
+    port = "8080"
+let addr = "127.0.0.1:" + port
+
+print("Likha Full-Stack Todo App running!")
+print("Open in your browser: http://" + addr)
+print("Press Ctrl+C to stop.")
+http_serve(addr, app.handle)

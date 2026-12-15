@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Likha Full-Stack Todo App</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-hover: #273449;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --success: #34d399;
+      --danger: #f87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 48px 16px;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 560px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+      height: fit-content;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      gap: 12px;
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.14);
+      color: var(--success);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      white-space: nowrap;
+    }
+
+    .badge.offline {
+      background: rgba(248, 113, 113, 0.14);
+      color: var(--danger);
+      border-color: rgba(248, 113, 113, 0.35);
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 20px;
+    }
+
+    form {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    input[type="text"] {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 12px 14px;
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    input[type="text"]:focus {
+      border-color: var(--accent);
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: #082f49;
+      font-weight: 700;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 18px;
+      cursor: pointer;
+      font-size: 0.95rem;
+      transition: background 0.15s;
+    }
+
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .error {
+      color: var(--danger);
+      font-size: 0.85rem;
+      margin-bottom: 12px;
+      min-height: 1.2em;
+    }
+
+    ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      transition: background 0.15s;
+    }
+
+    li:hover {
+      background: var(--card-hover);
+    }
+
+    .todo-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+      flex: 1;
+    }
+
+    .todo-left input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--success);
+      cursor: pointer;
+    }
+
+    .todo-title {
+      font-size: 0.95rem;
+      word-break: break-word;
+    }
+
+    .todo-title.done {
+      text-decoration: line-through;
+      color: var(--muted);
+    }
+
+    button.delete {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+
+    button.delete:hover {
+      color: var(--danger);
+      border-color: rgba(248, 113, 113, 0.35);
+      background: rgba(248, 113, 113, 0.1);
+    }
+
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 24px 0;
+      font-size: 0.92rem;
+    }
+
+    footer {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>Likha Todos</h1>
+      <span id="status-badge" class="badge">Connecting...</span>
+    </header>
+    <p class="subtitle">HTML + CSS + JS frontend powered locally by a Likha HTTP/1.1 backend.</p>
+
+    <form id="todo-form">
+      <input id="todo-input" type="text" placeholder="Add a new task..." autocomplete="off" />
+      <button type="submit" class="primary">Add</button>
+    </form>
+
+    <div id="error-box" class="error"></div>
+    <ul id="todo-list"></ul>
+
+    <footer>
+      <span id="stats">0 tasks</span>
+      <span id="storage-info">JSON persistence</span>
+    </footer>
+  </main>
+
+  <script>
+    const listEl = document.getElementById("todo-list");
+    const formEl = document.getElementById("todo-form");
+    const inputEl = document.getElementById("todo-input");
+    const errorEl = document.getElementById("error-box");
+    const badgeEl = document.getElementById("status-badge");
+    const statsEl = document.getElementById("stats");
+    const storageEl = document.getElementById("storage-info");
+
+    function setError(msg) {
+      errorEl.textContent = msg || "";
+    }
+
+    function renderTodos(todos) {
+      listEl.innerHTML = "";
+      const doneCount = todos.filter((t) => t.done).length;
+      statsEl.textContent = `${doneCount} / ${todos.length} completed`;
+
+      if (todos.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "empty";
+        empty.textContent = "No tasks yet. Add one above!";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const todo of todos) {
+        const li = document.createElement("li");
+
+        const left = document.createElement("label");
+        left.className = "todo-left";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(todo.done);
+        checkbox.addEventListener("change", () => toggleTodo(todo.id));
+
+        const title = document.createElement("span");
+        title.className = "todo-title" + (todo.done ? " done" : "");
+        title.textContent = todo.title;
+
+        left.appendChild(checkbox);
+        left.appendChild(title);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "delete";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", () => deleteTodo(todo.id));
+
+        li.appendChild(left);
+        li.appendChild(delBtn);
+        listEl.appendChild(li);
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        badgeEl.textContent = data.engine || "Likha Online";
+        badgeEl.classList.remove("offline");
+        if (data.storage) {
+          storageEl.textContent = "Saved to " + data.storage;
+        }
+      } catch {
+        badgeEl.textContent = "Server Offline";
+        badgeEl.classList.add("offline");
+      }
+    }
+
+    async function loadTodos() {
+      try {
+        const res = await fetch("/api/todos");
+        const data = await res.json();
+        renderTodos(data.todos || []);
+        setError("");
+      } catch (err) {
+        setError("Could not reach Likha server.");
+      }
+    }
+
+    async function addTodo(title) {
+      const res = await fetch("/api/todos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to add task.");
+        return;
+      }
+      setError("");
+      await loadTodos();
+    }
+
+    async function toggleTodo(id) {
+      await fetch("/api/todos/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      await loadTodos();
+    }
+
+    async function deleteTodo(id) {
+      await fetch("/api/todos/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      await loadTodos();
+    }
+
+    formEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = inputEl.value.trim();
+      if (!title) {
+        setError("Please enter a task title.");
+        return;
+      }
+      inputEl.value = "";
+      await addTodo(title);
+    });
+
+    checkHealth();
+    loadTodos();
+  </script>
+</body>
+</html>

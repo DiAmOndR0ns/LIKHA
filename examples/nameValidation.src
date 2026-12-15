@@ -1,0 +1,7 @@
+
+let name = input("Enter your name: ")
+
+if name == "Ronar":
+    print("Welcome " + name)
+else:
+    print("No entry")

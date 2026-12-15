@@ -1,0 +1,28 @@
+# Likha v1.1.0 Scripting Demo: Namespaced Modules, JSON, & OS/Shell Helpers
+import "math_utils.src" as math
+
+# No collision with `math.PI` or `math.square`!
+let PI = "local-pi"
+print("Local PI:  " + PI)
+print("Module PI: " + str(math.PI))
+print("Module type: " + type_of(math))
+print("math.square(9) = " + str(math.square(9)))
+
+# JSON serialization & parsing
+let payload = {
+    "language": "Likha",
+    "version": "1.1.0",
+    "features": ["modules", "json", "http", "oop"],
+    "ready": true,
+}
+let encoded = json_stringify(payload)
+print("JSON: " + encoded)
+
+let decoded = json_parse(encoded)
+print("Parsed language: " + decoded["language"] + " (" + str(len(decoded["features"])) + " features)")
+
+# OS & Shell scripting
+print("CWD: " + cwd())
+let res = shell("echo Kumusta from Likha shell")
+print("Shell exit code: " + str(res["code"]))
+print("Shell stdout: " + trim(res["stdout"]))

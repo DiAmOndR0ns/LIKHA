@@ -1,0 +1,18 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Likha compiled artifacts
+*.lbc
+*.ll
+*.exe
+
+# Local demo runtime data
+examples/web_todo/todos.json
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

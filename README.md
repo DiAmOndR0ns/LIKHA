@@ -29,6 +29,33 @@ cargo run
 # or
 cargo run -- repl
 
+# Run the v1.1.0 Scripting demo (namespaced imports, JSON, shell) or Backend REST API
+cargo run -- run examples/v11_scripting_demo.src
+cargo run -- run examples/v11_backend_api.src
+cargo run -- build examples/v11_backend_api.src --emit exe --release -o target/likha_api.exe
+
+# Run the v1.0.0 Graph BFS + Tuples & Destructuring demo (interpreter, VM, or standalone .exe!)
+cargo run -- run examples/v10_algorithms_demo.src
+cargo run -- build examples/v10_algorithms_demo.src --emit exe --release -o target/v10_algorithms_demo.exe
+.\target\v10_algorithms_demo.exe
+
+# Run the OOP + Binary Search Tree demo (interpreter, VM, or standalone native .exe!)
+cargo run -- run examples/v09_oop_bst_demo.src
+cargo run -- build examples/v09_oop_bst_demo.src --emit exe --release -o target/v09_oop_bst_demo.exe
+.\target\v09_oop_bst_demo.exe
+
+# Run the multi-file module demo (interpreter, VM, or standalone native .exe!)
+cargo run -- run examples/v08_modules_demo.src
+cargo run -- build examples/v08_modules_demo.src --emit exe --release -o target/v08_modules_demo.exe
+.\target\v08_modules_demo.exe
+
+# Build a standalone native executable (runs without likha or .src files!)
+cargo run -- build examples/v03_demo.src --emit exe --release -o v03_demo.exe
+.\v03_demo.exe
+
+# Emit target-aware LLVM IR (.ll) for Windows, Linux, or macOS
+cargo run -- build examples/hello.src --emit ll --target x86_64-pc-windows-msvc -o hello.ll
+
 # Compile to portable Likha bytecode (.lbc), disassemble, and execute on the Likha VM
 cargo run -- build examples/v03_demo.src --release -o target/v03_demo.lbc
 cargo run -- disasm target/v03_demo.lbc
@@ -48,13 +75,13 @@ cargo run -- ast examples/hello.src
 - `:reset` — clear all variables and functions in the current session
 - `:exit` or `:quit` — exit the REPL
 
-## Implemented v0.6.0 Features
+## Implemented v1.1.0 Features
 
-- **Lexer (`token.rs`, `lexer.rs`):** keywords (`let`, `fn`, `return`, `if`, `elif`, `else`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `and`, `or`, `true`, `false`, `null`, `print`), identifiers, numbers (`f64`), single/double-quoted strings with escapes, comments (`#`), operators (`+`, `-`, `*`, `/`, `%`, `+=`, `-=`, `*=`, `/=`, `%=`, comparisons, equality, `!`), multiline `(...)`/`[...]`/`{...}`, Windows CRLF normalization, and Python-style `Indent`/`Dedent` tracking.
-- **Parser & AST (`ast.rs`, `parser.rs`):** recursive descent for statements/blocks (`elif`, `for..in`, `return`, `break`, `continue`, `try`/`catch`, compound and index assignments), Pratt parsing for expressions, short-circuiting `and`/`or`, `in` membership, list and dict literals, inline lambdas (`fn(x): expr`), indexing, function calls, source line/column spans on every node, and synchronized multi-error recovery.
-- **Semantic Analysis (`sema.rs`):** static scope/name resolution, undefined variable checks, control-flow validation (`return`/`break`/`continue`), and known-function/built-in arity checks via `likha check`.
-- **Bytecode Compiler & `.lbc` Format (`bytecode.rs`, `compiler.rs`):** stack-based bytecode ISA, lexical upvalue closure compilation, `--release` constant folding, binary `.lbc` encoding/decoding (`LKBC` magic header + version + validator), `likha build`, `likha disasm`, and `likha target list`.
-- **Likha Virtual Machine & Shared Runtime (`vm.rs`, `runtime.rs`, `value.rs`):** stack-based VM executing `.lbc` bytecode with call frames, open/closed upvalues, cross-frame `try`/`catch` unwinding, and differential parity against the tree-walk interpreter (`likha run <.lbc>`, `likha run --vm <.src>`, `likha clean`).
+- **Lexer (`token.rs`, `lexer.rs`):** keywords (`let`, `fn`, `class`, `super`, `return`, `if`, `elif`, `else`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `import`, `as`, `and`, `or`, `true`, `false`, `null`, `print`), identifiers, numbers (`f64`), single/double-quoted strings with escapes, comments (`#`), operators (`+`, `-`, `*`, `/`, `%`, `+=`, `-=`, `*=`, `/=`, `%=`, `.`, comparisons, equality, `!`), multiline `(...)`/`[...]`/`{...}`, Windows CRLF normalization, and Python-style `Indent`/`Dedent` tracking.
+- **Parser, AST & Module Loader (`ast.rs`, `parser.rs`, `loader.rs`):** recursive descent for statements/blocks (`class`, `elif`, `for..in`, `let (a, b) = ...` & `for (k, v) in ...` destructuring, `return`, `break`, `continue`, `try`/`catch`, `import` & namespaced `import "..." as alias`), Pratt parsing for expressions (`.` property/method/module access, `super.method`, calls, indexing, lambdas, lists, immutable tuples, dicts), transitive module loading with cached singletons & circular import detection, source spans, and multi-error recovery.
+- **Semantic Analysis (`sema.rs`):** static scope/name resolution, undefined variable checks, control-flow validation (`return`/`break`/`continue`), class/`super`/receiver validation, destructuring scope checks, and known-function/built-in arity checks via `likha check`.
+- **OOP, Data Structures, Scripting & Backend Runtime (`value.rs`, `runtime.rs`, `json.rs`, `http.rs`, `interpreter.rs`, `vm.rs`):** first-class classes, single inheritance, `super`, bound methods, immutable tuples, destructuring, isolated module objects (`Value::Module`), zero-dep RFC-8259 JSON (`json_parse`, `json_stringify`), OS/shell scripting (`cwd`, `list_dir`, `make_dir`, `delete_file`, `time_ms`, `sleep`, `shell`), and an embedded HTTP/1.1 server (`http_serve(addr, handler[, max_requests])`) — **41 built-ins total**, with full parity across Interpreter, Bytecode VM, and standalone `.exe` binaries.
+- **Bytecode Compiler, Native Executables & LLVM IR (`bytecode.rs`, `compiler.rs`, `target.rs`, `native.rs`, `llvm_ir.rs`):** stack-based bytecode ISA + `.lbc` format + validator + disassembler, `--release` constant folding, standalone native executable bundling (`--emit exe`), target-aware LLVM IR (`--emit ll`/`llvm-exe`), and cross-platform CI + release workflows.
 - **Runtime (`value.rs`, `environment.rs`, `interpreter.rs`):** `Number`, `String`, `Boolean`, `Null`, `List`, `Dict` (insertion-ordered), `Function`, and `Builtin` values; lexical scoping with closures (`Rc<RefCell<Environment>>`); return-value unwinding, loop control (`break`/`continue`), `try`/`catch` error recovery, negative indexing, and 16 built-ins (`len`, `str`, `num`, `type_of`, `range`, `push`, `pop`, `input`, `keys`, `values`, `remove`, `split`, `join`, `abs`, `min`, `max`).
 - **Diagnostics & REPL (`diagnostic.rs`, `repl.rs`, `main.rs`):** formatted source snippets with `^` carets for lex, parse, semantic, and runtime errors; CLI (`run`, `check`, `repl`, `tokens`, `ast`, `--help`, `--version`); and multi-line interactive REPL.
 

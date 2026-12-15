@@ -172,6 +172,7 @@ impl Lexer {
             }
             ',' => self.add(TokenKind::Comma),
             ':' => self.add(TokenKind::Colon),
+            '.' => self.add(TokenKind::Dot),
             '+' => {
                 let kind = if self.matches('=') { TokenKind::PlusEqual } else { TokenKind::Plus };
                 self.add(kind);
@@ -281,6 +282,8 @@ impl Lexer {
         let kind = match text.as_str() {
             "let" => TokenKind::Let,
             "fn" => TokenKind::Fn,
+            "class" => TokenKind::Class,
+            "super" => TokenKind::Super,
             "return" => TokenKind::Return,
             "if" => TokenKind::If,
             "elif" => TokenKind::Elif,
@@ -292,6 +295,8 @@ impl Lexer {
             "continue" => TokenKind::Continue,
             "try" => TokenKind::Try,
             "catch" => TokenKind::Catch,
+            "import" => TokenKind::Import,
+            "as" => TokenKind::As,
             "and" => TokenKind::And,
             "or" => TokenKind::Or,
             "true" => TokenKind::True,

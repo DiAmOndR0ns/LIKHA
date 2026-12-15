@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -24,6 +25,31 @@ pub enum Builtin {
     Abs,
     Min,
     Max,
+    ReadFile,
+    WriteFile,
+    FileExists,
+    Args,
+    EnvGet,
+    Slice,
+    Trim,
+    Upper,
+    Lower,
+    Replace,
+    IsInstance,
+    Items,
+    Enumerate,
+    Tuple,
+    List,
+    JsonParse,
+    JsonStringify,
+    Cwd,
+    ListDir,
+    MakeDir,
+    DeleteFile,
+    TimeMs,
+    Sleep,
+    Shell,
+    HttpServe,
 }
 
 impl Builtin {
@@ -45,6 +71,31 @@ impl Builtin {
             Builtin::Abs => "abs",
             Builtin::Min => "min",
             Builtin::Max => "max",
+            Builtin::ReadFile => "read_file",
+            Builtin::WriteFile => "write_file",
+            Builtin::FileExists => "file_exists",
+            Builtin::Args => "args",
+            Builtin::EnvGet => "env_get",
+            Builtin::Slice => "slice",
+            Builtin::Trim => "trim",
+            Builtin::Upper => "upper",
+            Builtin::Lower => "lower",
+            Builtin::Replace => "replace",
+            Builtin::IsInstance => "is_instance",
+            Builtin::Items => "items",
+            Builtin::Enumerate => "enumerate",
+            Builtin::Tuple => "tuple",
+            Builtin::List => "list",
+            Builtin::JsonParse => "json_parse",
+            Builtin::JsonStringify => "json_stringify",
+            Builtin::Cwd => "cwd",
+            Builtin::ListDir => "list_dir",
+            Builtin::MakeDir => "make_dir",
+            Builtin::DeleteFile => "delete_file",
+            Builtin::TimeMs => "time_ms",
+            Builtin::Sleep => "sleep",
+            Builtin::Shell => "shell",
+            Builtin::HttpServe => "http_serve",
         }
     }
 
@@ -66,6 +117,31 @@ impl Builtin {
             Builtin::Abs,
             Builtin::Min,
             Builtin::Max,
+            Builtin::ReadFile,
+            Builtin::WriteFile,
+            Builtin::FileExists,
+            Builtin::Args,
+            Builtin::EnvGet,
+            Builtin::Slice,
+            Builtin::Trim,
+            Builtin::Upper,
+            Builtin::Lower,
+            Builtin::Replace,
+            Builtin::IsInstance,
+            Builtin::Items,
+            Builtin::Enumerate,
+            Builtin::Tuple,
+            Builtin::List,
+            Builtin::JsonParse,
+            Builtin::JsonStringify,
+            Builtin::Cwd,
+            Builtin::ListDir,
+            Builtin::MakeDir,
+            Builtin::DeleteFile,
+            Builtin::TimeMs,
+            Builtin::Sleep,
+            Builtin::Shell,
+            Builtin::HttpServe,
         ]
     }
 }
@@ -125,6 +201,111 @@ impl PartialEq for ClosureValue {
     }
 }
 
+#[derive(Clone)]
+pub struct ClassValue {
+    pub name: String,
+    pub superclass: Option<Rc<ClassValue>>,
+    pub methods: HashMap<String, Value>,
+}
+
+impl ClassValue {
+    pub fn find_method(&self, name: &str) -> Option<Value> {
+        if let Some(m) = self.methods.get(name) {
+            return Some(m.clone());
+        }
+        if let Some(parent) = &self.superclass {
+            return parent.find_method(name);
+        }
+        None
+    }
+
+    pub fn is_subclass_of(&self, target: &Rc<ClassValue>) -> bool {
+        if std::ptr::eq(self, target.as_ref()) {
+            return true;
+        }
+        if let Some(parent) = &self.superclass {
+            return parent.is_subclass_of(target);
+        }
+        false
+    }
+}
+
+impl fmt::Debug for ClassValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<class {}>", self.name)
+    }
+}
+
+impl PartialEq for ClassValue {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+#[derive(Clone)]
+pub struct InstanceValue {
+    pub class: Rc<ClassValue>,
+    pub fields: RefCell<HashMap<String, Value>>,
+}
+
+impl InstanceValue {
+    pub fn new(class: Rc<ClassValue>) -> Self {
+        Self {
+            class,
+            fields: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl fmt::Debug for InstanceValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} instance>", self.class.name)
+    }
+}
+
+impl PartialEq for InstanceValue {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+#[derive(Clone)]
+pub struct BoundMethodValue {
+    pub receiver: Rc<InstanceValue>,
+    pub method: Value,
+    pub name: String,
+}
+
+impl fmt::Debug for BoundMethodValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<bound method {}.{}>", self.receiver.class.name, self.name)
+    }
+}
+
+impl PartialEq for BoundMethodValue {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.receiver, &other.receiver) && self.method == other.method
+    }
+}
+
+#[derive(Clone)]
+pub struct ModuleValue {
+    pub name: String,
+    pub exports: HashMap<String, Value>,
+}
+
+impl fmt::Debug for ModuleValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<module {}>", self.name)
+    }
+}
+
+impl PartialEq for ModuleValue {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Number(f64),
@@ -132,9 +313,14 @@ pub enum Value {
     Bool(bool),
     Null,
     List(Rc<RefCell<Vec<Value>>>),
+    Tuple(Rc<Vec<Value>>),
     Dict(Rc<RefCell<Vec<(String, Value)>>>),
     Function(Rc<FunctionValue>),
     Closure(Rc<ClosureValue>),
+    Class(Rc<ClassValue>),
+    Instance(Rc<InstanceValue>),
+    BoundMethod(Rc<BoundMethodValue>),
+    Module(Rc<ModuleValue>),
     Builtin(Builtin),
 }
 
@@ -146,6 +332,7 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Null, Value::Null) => true,
             (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
+            (Value::Tuple(a), Value::Tuple(b)) => Rc::ptr_eq(a, b) || *a == *b,
             (Value::Dict(a), Value::Dict(b)) => {
                 if Rc::ptr_eq(a, b) {
                     return true;
@@ -160,6 +347,10 @@ impl PartialEq for Value {
             }
             (Value::Function(a), Value::Function(b)) => a == b,
             (Value::Closure(a), Value::Closure(b)) => a == b,
+            (Value::Class(a), Value::Class(b)) => Rc::ptr_eq(a, b),
+            (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),
+            (Value::BoundMethod(a), Value::BoundMethod(b)) => a == b,
+            (Value::Module(a), Value::Module(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }
@@ -169,6 +360,10 @@ impl PartialEq for Value {
 impl Value {
     pub fn new_list(items: Vec<Value>) -> Self {
         Value::List(Rc::new(RefCell::new(items)))
+    }
+
+    pub fn new_tuple(items: Vec<Value>) -> Self {
+        Value::Tuple(Rc::new(items))
     }
 
     pub fn new_dict(entries: Vec<(String, Value)>) -> Self {
@@ -183,6 +378,26 @@ impl Value {
         Value::Closure(Rc::new(closure))
     }
 
+    pub fn new_class(class: ClassValue) -> Self {
+        Value::Class(Rc::new(class))
+    }
+
+    pub fn new_instance(class: Rc<ClassValue>) -> Self {
+        Value::Instance(Rc::new(InstanceValue::new(class)))
+    }
+
+    pub fn new_bound_method(receiver: Rc<InstanceValue>, method: Value, name: String) -> Self {
+        Value::BoundMethod(Rc::new(BoundMethodValue {
+            receiver,
+            method,
+            name,
+        }))
+    }
+
+    pub fn new_module(name: String, exports: HashMap<String, Value>) -> Self {
+        Value::Module(Rc::new(ModuleValue { name, exports }))
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Number(_) => "Number",
@@ -190,8 +405,13 @@ impl Value {
             Value::Bool(_) => "Boolean",
             Value::Null => "Null",
             Value::List(_) => "List",
+            Value::Tuple(_) => "Tuple",
             Value::Dict(_) => "Dict",
             Value::Function(_) | Value::Closure(_) => "Function",
+            Value::Class(_) => "Class",
+            Value::Instance(_) => "Instance",
+            Value::BoundMethod(_) => "BoundMethod",
+            Value::Module(_) => "Module",
             Value::Builtin(_) => "Builtin",
         }
     }
@@ -203,8 +423,15 @@ impl Value {
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::String(s) => !s.is_empty(),
             Value::List(items) => !items.borrow().is_empty(),
+            Value::Tuple(items) => !items.is_empty(),
             Value::Dict(entries) => !entries.borrow().is_empty(),
-            Value::Function(_) | Value::Closure(_) | Value::Builtin(_) => true,
+            Value::Function(_)
+            | Value::Closure(_)
+            | Value::Class(_)
+            | Value::Instance(_)
+            | Value::BoundMethod(_)
+            | Value::Module(_)
+            | Value::Builtin(_) => true,
         }
     }
 
@@ -237,6 +464,14 @@ impl fmt::Display for Value {
                 let parts: Vec<String> = items.borrow().iter().map(Value::format_repr).collect();
                 write!(f, "[{}]", parts.join(", "))
             }
+            Value::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(Value::format_repr).collect();
+                if parts.len() == 1 {
+                    write!(f, "({},)", parts[0])
+                } else {
+                    write!(f, "({})", parts.join(", "))
+                }
+            }
             Value::Dict(entries) => {
                 let parts: Vec<String> = entries
                     .borrow()
@@ -247,6 +482,12 @@ impl fmt::Display for Value {
             }
             Value::Function(func) => write!(f, "<fn {}>", func.name),
             Value::Closure(closure) => write!(f, "<fn {}>", closure.chunk.name),
+            Value::Class(class) => write!(f, "<class {}>", class.name),
+            Value::Instance(inst) => write!(f, "<{} instance>", inst.class.name),
+            Value::BoundMethod(bm) => {
+                write!(f, "<bound method {}.{}>", bm.receiver.class.name, bm.name)
+            }
+            Value::Module(m) => write!(f, "<module {}>", m.name),
             Value::Builtin(builtin) => write!(f, "<builtin {}>", builtin.name()),
         }
     }

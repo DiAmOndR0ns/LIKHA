@@ -24,12 +24,13 @@ jobs:
       - name: Check compilation (zero warnings)
         run: cargo check --tests
 
-      - name: Run full test suite (lexer, parser, sema, interpreter, compiler, VM)
+      - name: Run full test suite (frontend, interpreter, compiler, VM, native & LLVM IR)
         run: cargo test
 
-      - name: Verify CLI check, build, and VM execution
+      - name: Verify CLI check, bytecode build, LLVM IR emit, and standalone native exe
         run: |
           cargo run -- check examples/v03_demo.src
           cargo run -- build examples/v03_demo.src --release -o target/v03_demo.lbc
           cargo run -- run target/v03_demo.lbc
+          cargo run -- build examples/hello.src --emit ll -o target/hello.ll
           cargo run -- clean

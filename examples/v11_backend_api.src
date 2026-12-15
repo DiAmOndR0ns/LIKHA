@@ -1,0 +1,54 @@
+# Likha v1.1.0 Backend REST API Demo
+# Run with: cargo run -- run examples\v11_backend_api.src
+# Or build a standalone server exe:
+#   cargo run -- build examples\v11_backend_api.src --emit exe --release -o target\likha_api.exe
+#   target\likha_api.exe
+
+class TodoApi:
+    fn init(self):
+        self.todos = [
+            {"id": 1, "title": "Build Likha compiler", "done": true},
+            {"id": 2, "title": "Ship REST API in Likha", "done": true},
+        ]
+        self.next_id = 3
+
+    fn json_response(self, status, data):
+        return {
+            "status": status,
+            "headers": {"Content-Type": "application/json"},
+            "body": json_stringify(data),
+        }
+
+    fn handle(self, req):
+        let method = req["method"]
+        let path = req["path"]
+        print("[" + method + "] " + req["raw_path"])
+
+        if method == "GET" and path == "/api/health":
+            return self.json_response(200, {"status": "ok", "engine": "Likha v1.1.0"})
+
+        if method == "GET" and path == "/api/todos":
+            return self.json_response(200, {"todos": self.todos, "count": len(self.todos)})
+
+        if method == "POST" and path == "/api/todos":
+            try:
+                let body = json_parse(req["body"])
+                let item = {
+                    "id": self.next_id,
+                    "title": body["title"],
+                    "done": false,
+                }
+                self.next_id += 1
+                push(self.todos, item)
+                return self.json_response(201, item)
+            catch err:
+                return self.json_response(400, {"error": err})
+
+        return self.json_response(404, {"error": "Route not found", "path": path})
+
+let api = TodoApi()
+let addr = "127.0.0.1:8080"
+print("Likha API listening on http://" + addr)
+print("Try: curl http://127.0.0.1:8080/api/health")
+print("Try: curl http://127.0.0.1:8080/api/todos")
+http_serve(addr, api.handle)
