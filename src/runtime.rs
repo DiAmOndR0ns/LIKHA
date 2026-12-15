@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::crypto;
 use crate::database::DatabaseHandle;
-use crate::http::HttpServerHandle;
+use crate::http::{self, HttpServerHandle};
 use crate::interpreter::RuntimeError;
 use crate::json;
 use crate::value::{Builtin, ClassValue, Value};
@@ -390,6 +391,11 @@ pub fn get_property(
                 Builtin::DbLastInsertId,
                 "db.last_insert_id",
             )),
+            "migrate" => Ok(Value::new_native_bound_method(
+                Value::Database(db),
+                Builtin::DbMigrate,
+                "db.migrate",
+            )),
             _ => Err(RuntimeError {
                 message: format!("Database connection has no property '{}'.", name),
                 line,
@@ -426,6 +432,16 @@ pub fn get_property(
                 Value::HttpServer(server),
                 Builtin::HttpServerRoute,
                 "server.route",
+            )),
+            "use" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerUse,
+                "server.use",
+            )),
+            "after" => Ok(Value::new_native_bound_method(
+                Value::HttpServer(server),
+                Builtin::HttpServerAfter,
+                "server.after",
             )),
             "not_found" => Ok(Value::new_native_bound_method(
                 Value::HttpServer(server),
@@ -1371,7 +1387,42 @@ pub fn call_builtin<W: Write>(
                         "response".to_string(),
                         Value::Builtin(Builtin::HttpResponse),
                     );
+                    exports.insert("get".to_string(), Value::Builtin(Builtin::HttpClientGet));
+                    exports.insert("post".to_string(), Value::Builtin(Builtin::HttpClientPost));
+                    exports.insert(
+                        "request".to_string(),
+                        Value::Builtin(Builtin::HttpClientRequest),
+                    );
                     Ok(Value::new_module("http".to_string(), exports))
+                }
+                "crypto" => {
+                    let mut exports = HashMap::new();
+                    exports.insert("sha256".to_string(), Value::Builtin(Builtin::CryptoSha256));
+                    exports.insert(
+                        "hmac_sha256".to_string(),
+                        Value::Builtin(Builtin::CryptoHmacSha256),
+                    );
+                    exports.insert(
+                        "random_hex".to_string(),
+                        Value::Builtin(Builtin::CryptoRandomHex),
+                    );
+                    exports.insert(
+                        "hash_password".to_string(),
+                        Value::Builtin(Builtin::CryptoHashPassword),
+                    );
+                    exports.insert(
+                        "verify_password".to_string(),
+                        Value::Builtin(Builtin::CryptoVerifyPassword),
+                    );
+                    exports.insert(
+                        "jwt_sign".to_string(),
+                        Value::Builtin(Builtin::CryptoJwtSign),
+                    );
+                    exports.insert(
+                        "jwt_verify".to_string(),
+                        Value::Builtin(Builtin::CryptoJwtVerify),
+                    );
+                    Ok(Value::new_module("crypto".to_string(), exports))
                 }
                 other => Err(err(format!("Unknown native module '{}'.", other))),
             }
@@ -1434,6 +1485,34 @@ pub fn call_builtin<W: Write>(
         Builtin::DbLastInsertId => {
             let db = extract_db_receiver_only(&args, "last_insert_id", line, column)?;
             Ok(Value::Number(db.last_insert_id(line, column)?))
+        }
+        Builtin::DbMigrate => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "db.migrate() expects 1 argument (list of migration dicts), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let db = match &args[0] {
+                Value::Database(db) => Rc::clone(db),
+                other => {
+                    return Err(err(format!(
+                        "db.migrate() requires a Database receiver, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let list = match &args[1] {
+                Value::List(items) => items.borrow().clone(),
+                Value::Tuple(items) => items.as_ref().clone(),
+                other => {
+                    return Err(err(format!(
+                        "db.migrate() expects a List of migration Dicts, found {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            db.migrate(&list, line, column)
         }
         Builtin::HttpCreateServer => {
             if !args.is_empty() {
@@ -1578,6 +1657,222 @@ pub fn call_builtin<W: Write>(
         Builtin::HttpServerStart => Err(err(
             "server.start() must be invoked through the Likha interpreter or VM.".to_string(),
         )),
+        Builtin::HttpServerUse => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.use() expects 1 argument (middleware handler), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "use", line, column)?;
+            ensure_callable(&args[1], "server.use", line, column)?;
+            server.add_before_middleware(args[1].clone());
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpServerAfter => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "server.after() expects 1 argument (post-response handler), got {}.",
+                    args.len().saturating_sub(1)
+                )));
+            }
+            let server = extract_http_server_receiver(&args[0], "after", line, column)?;
+            ensure_callable(&args[1], "server.after", line, column)?;
+            server.add_after_middleware(args[1].clone());
+            Ok(Value::HttpServer(server))
+        }
+        Builtin::HttpClientGet => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(err(format!(
+                    "http.get() expects 1 or 2 arguments (url[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let url = expect_str_arg(&args[0], "http.get", "url", line, column)?;
+            let hdrs = if args.len() == 2 {
+                extract_string_headers(&args[1], "http.get", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request("GET", url, None, &hdrs, line, column)
+        }
+        Builtin::HttpClientPost => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "http.post() expects 2 or 3 arguments (url, body[, headers]), got {}.",
+                    args.len()
+                )));
+            }
+            let url = expect_str_arg(&args[0], "http.post", "url", line, column)?;
+            let hdrs = if args.len() == 3 {
+                extract_string_headers(&args[2], "http.post", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request("POST", url, Some(&args[1]), &hdrs, line, column)
+        }
+        Builtin::HttpClientRequest => {
+            if args.len() < 2 || args.len() > 4 {
+                return Err(err(format!(
+                    "http.request() expects 2 to 4 arguments (method, url[, body[, headers]]), got {}.",
+                    args.len()
+                )));
+            }
+            let method = expect_str_arg(&args[0], "http.request", "method", line, column)?;
+            let url = expect_str_arg(&args[1], "http.request", "url", line, column)?;
+            let body = args.get(2);
+            let hdrs = if args.len() == 4 {
+                extract_string_headers(&args[3], "http.request", line, column)?
+            } else {
+                Vec::new()
+            };
+            http::send_http_request(method, url, body, &hdrs, line, column)
+        }
+        Builtin::CryptoSha256 => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "crypto.sha256() expects 1 argument, got {}.",
+                    args.len()
+                )));
+            }
+            let text = expect_str_arg(&args[0], "crypto.sha256", "text", line, column)?;
+            Ok(Value::String(crypto::sha256_hex(text.as_bytes())))
+        }
+        Builtin::CryptoHmacSha256 => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "crypto.hmac_sha256() expects 2 arguments (secret, message), got {}.",
+                    args.len()
+                )));
+            }
+            let secret = expect_str_arg(&args[0], "crypto.hmac_sha256", "secret", line, column)?;
+            let msg = expect_str_arg(&args[1], "crypto.hmac_sha256", "message", line, column)?;
+            Ok(Value::String(crypto::hmac_sha256_hex(
+                secret.as_bytes(),
+                msg.as_bytes(),
+            )))
+        }
+        Builtin::CryptoRandomHex => {
+            if args.len() > 1 {
+                return Err(err(format!(
+                    "crypto.random_hex() expects 0 or 1 argument ([num_bytes]), got {}.",
+                    args.len()
+                )));
+            }
+            let n = if args.is_empty() {
+                16usize
+            } else {
+                let raw = expect_int(&args[0], "crypto.random_hex", line, column)?;
+                if !(1..=1024).contains(&raw) {
+                    return Err(err(
+                        "crypto.random_hex() byte length must be between 1 and 1024.".to_string(),
+                    ));
+                }
+                raw as usize
+            };
+            Ok(Value::String(crypto::random_hex(n)))
+        }
+        Builtin::CryptoHashPassword => {
+            if args.len() != 1 {
+                return Err(err(format!(
+                    "crypto.hash_password() expects 1 argument (password), got {}.",
+                    args.len()
+                )));
+            }
+            let password =
+                expect_str_arg(&args[0], "crypto.hash_password", "password", line, column)?;
+            Ok(Value::String(crypto::hash_password(password)))
+        }
+        Builtin::CryptoVerifyPassword => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "crypto.verify_password() expects 2 arguments (password, hash), got {}.",
+                    args.len()
+                )));
+            }
+            let password =
+                expect_str_arg(&args[0], "crypto.verify_password", "password", line, column)?;
+            let stored = expect_str_arg(&args[1], "crypto.verify_password", "hash", line, column)?;
+            Ok(Value::Bool(crypto::verify_password(password, stored)))
+        }
+        Builtin::CryptoJwtSign => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err(format!(
+                    "crypto.jwt_sign() expects 2 or 3 arguments (payload, secret[, ttl_seconds]), got {}.",
+                    args.len()
+                )));
+            }
+            let secret = expect_str_arg(&args[1], "crypto.jwt_sign", "secret", line, column)?;
+            let ttl = if args.len() == 3 {
+                let n = expect_int(&args[2], "crypto.jwt_sign", line, column)?;
+                if n < 0 {
+                    return Err(err("crypto.jwt_sign() ttl_seconds must be >= 0.".to_string()));
+                }
+                Some(n as u64)
+            } else {
+                None
+            };
+            let token = crypto::jwt_sign(&args[0], secret, ttl, line, column)?;
+            Ok(Value::String(token))
+        }
+        Builtin::CryptoJwtVerify => {
+            if args.len() != 2 {
+                return Err(err(format!(
+                    "crypto.jwt_verify() expects 2 arguments (token, secret), got {}.",
+                    args.len()
+                )));
+            }
+            let token = expect_str_arg(&args[0], "crypto.jwt_verify", "token", line, column)?;
+            let secret = expect_str_arg(&args[1], "crypto.jwt_verify", "secret", line, column)?;
+            crypto::jwt_verify(token, secret, line, column)
+        }
+    }
+}
+
+fn expect_str_arg<'a>(
+    val: &'a Value,
+    fn_name: &str,
+    param_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<&'a str, RuntimeError> {
+    match val {
+        Value::String(s) => Ok(s.as_str()),
+        other => Err(RuntimeError {
+            message: format!(
+                "{}() expects a String for '{}', found {}.",
+                fn_name,
+                param_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
+    }
+}
+
+fn extract_string_headers(
+    val: &Value,
+    fn_name: &str,
+    line: usize,
+    column: usize,
+) -> Result<Vec<(String, String)>, RuntimeError> {
+    match val {
+        Value::Dict(d) => Ok(d
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect()),
+        Value::Null => Ok(Vec::new()),
+        other => Err(RuntimeError {
+            message: format!(
+                "{}() expects a Dict for headers, found {}.",
+                fn_name,
+                other.type_name()
+            ),
+            line,
+            column,
+        }),
     }
 }
 

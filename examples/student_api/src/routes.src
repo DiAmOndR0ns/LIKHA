@@ -1,0 +1,156 @@
+# Student Management API — HTTP Routes & Request Validation
+
+import http
+
+fn resolve_index_html():
+    if file_exists("public/index.html"):
+        return "public/index.html"
+    if file_exists("examples/student_api/public/index.html"):
+        return "examples/student_api/public/index.html"
+    return null
+
+fn parse_student_id(raw):
+    try:
+        let id = num(trim(raw))
+        if id < 1 or id % 1 != 0:
+            return null
+        return id
+    catch err:
+        return null
+
+fn validate_student_payload(req):
+    let raw_body = trim(req["body"])
+    if len(raw_body) == 0:
+        return (null, "Request body cannot be empty.")
+
+    let data = null
+    try:
+        data = json_parse(raw_body)
+    catch err:
+        return (null, "Invalid JSON body: " + err)
+
+    if type_of(data) != "Dict":
+        return (null, "Request body must be a JSON object.")
+
+    if !("name" in data) or type_of(data["name"]) != "String":
+        return (null, "Field 'name' is required and must be a string.")
+    let name = trim(data["name"])
+    if len(name) == 0:
+        return (null, "Field 'name' cannot be empty.")
+
+    if !("course" in data) or type_of(data["course"]) != "String":
+        return (null, "Field 'course' is required and must be a string.")
+    let course = trim(data["course"])
+    if len(course) == 0:
+        return (null, "Field 'course' cannot be empty.")
+
+    let year_level = 1
+    if "year_level" in data and data["year_level"] != null:
+        if type_of(data["year_level"]) != "Number":
+            return (null, "Field 'year_level' must be a number.")
+        let yr = data["year_level"]
+        if yr < 1 or yr > 6 or yr % 1 != 0:
+            return (null, "Field 'year_level' must be an integer between 1 and 6.")
+        year_level = yr
+
+    let gpa = 0.0
+    if "gpa" in data and data["gpa"] != null:
+        if type_of(data["gpa"]) != "Number":
+            return (null, "Field 'gpa' must be a number.")
+        let g = data["gpa"]
+        if g < 0.0 or g > 5.0:
+            return (null, "Field 'gpa' must be between 0.0 and 5.0.")
+        gpa = g
+
+    return ({
+        "name": name,
+        "course": course,
+        "year_level": year_level,
+        "gpa": gpa,
+    }, null)
+
+fn register_routes(app, repo):
+    fn home(req):
+        let html_path = resolve_index_html()
+        let wants_html = "accept" in req["headers"] and ("text/html" in req["headers"]["accept"])
+        if html_path != null and wants_html:
+            return http.html(200, read_file(html_path))
+        return http.json(200, {
+            "service": "Likha Student Management API",
+            "endpoints": [
+                "GET /health",
+                "GET /students",
+                "GET /students/:id",
+                "POST /students",
+                "PUT /students/:id",
+                "DELETE /students/:id",
+            ],
+        })
+
+    app.get("/", home)
+    app.get("/favicon.ico", fn(req): http.response(204, ""))
+    app.get("/health", fn(req): http.json(200, {
+        "status": "ok",
+        "service": "Likha Student Management API",
+    }))
+
+    fn list_students(req):
+        let students = repo.find_all()
+        return http.json(200, {
+            "students": students,
+            "count": len(students),
+        })
+
+    fn get_student(req):
+        let student_id = parse_student_id(req["params"]["id"])
+        if student_id == null:
+            return http.json(400, {"error": "Student ID must be a positive integer."})
+        let student = repo.find_by_id(student_id)
+        if student == null:
+            return http.json(404, {"error": "Student not found.", "id": student_id})
+        return http.json(200, student)
+
+    fn create_student(req):
+        let (payload, err) = validate_student_payload(req)
+        if err != null:
+            return http.json(400, {"error": err})
+        let created = repo.create(
+            payload["name"],
+            payload["course"],
+            payload["year_level"],
+            payload["gpa"]
+        )
+        return http.json(201, created)
+
+    fn update_student(req):
+        let student_id = parse_student_id(req["params"]["id"])
+        if student_id == null:
+            return http.json(400, {"error": "Student ID must be a positive integer."})
+        let (payload, err) = validate_student_payload(req)
+        if err != null:
+            return http.json(400, {"error": err})
+        let updated = repo.update(
+            student_id,
+            payload["name"],
+            payload["course"],
+            payload["year_level"],
+            payload["gpa"]
+        )
+        if updated == null:
+            return http.json(404, {"error": "Student not found.", "id": student_id})
+        return http.json(200, updated)
+
+    fn delete_student(req):
+        let student_id = parse_student_id(req["params"]["id"])
+        if student_id == null:
+            return http.json(400, {"error": "Student ID must be a positive integer."})
+        let deleted = repo.delete(student_id)
+        if !deleted:
+            return http.json(404, {"error": "Student not found.", "id": student_id})
+        return http.json(200, {"deleted": true, "id": student_id})
+
+    app.get("/students", list_students)
+    app.get("/students/:id", get_student)
+    app.post("/students", create_student)
+    app.put("/students/:id", update_student)
+    app.delete("/students/:id", delete_student)

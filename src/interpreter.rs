@@ -744,7 +744,7 @@ impl<W: Write> Interpreter<W> {
                         &server,
                         &addr,
                         max_requests,
-                        |handler, req_val| self.invoke_value(handler, vec![req_val], line, column),
+                        |handler, call_args| self.invoke_value(handler, call_args, line, column),
                         line,
                         column,
                     )?;

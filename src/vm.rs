@@ -1066,8 +1066,8 @@ impl<W: Write> Vm<W> {
                         &server,
                         &addr,
                         max_requests,
-                        |handler, req_val| {
-                            self.invoke_value_sync(handler, vec![req_val], line, column)
+                        |handler, call_args| {
+                            self.invoke_value_sync(handler, call_args, line, column)
                         },
                         line,
                         column,

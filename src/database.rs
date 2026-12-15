@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{params_from_iter, Connection};
@@ -207,6 +208,153 @@ impl DatabaseHandle {
                 line,
                 column,
             })
+    }
+
+    /// Runs ordered, idempotent schema migrations inside transactions and records them
+    /// in `_likha_migrations`. Each item is a Dict: `{"version": Number, "name": String, "sql": String}`.
+    pub fn migrate(
+        &self,
+        migrations: &[Value],
+        line: usize,
+        column: usize,
+    ) -> Result<Value, RuntimeError> {
+        let guard = self.conn.borrow();
+        let conn = require_open(&guard, line, column)?;
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS _likha_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at INTEGER NOT NULL
+            );",
+        )
+        .map_err(|err| RuntimeError {
+            message: format!("Database migrate init error: {}", err),
+            line,
+            column,
+        })?;
+
+        let mut parsed: Vec<(i64, String, String)> = Vec::with_capacity(migrations.len());
+        for (idx, item) in migrations.iter().enumerate() {
+            let Value::Dict(d) = item else {
+                return Err(RuntimeError {
+                    message: format!(
+                        "db.migrate() entry {} must be a Dict {{\"version\", \"name\", \"sql\"}}, found {}.",
+                        idx,
+                        item.type_name()
+                    ),
+                    line,
+                    column,
+                });
+            };
+            let borrowed = d.borrow();
+            let version = match borrowed.iter().find(|(k, _)| k == "version").map(|(_, v)| v) {
+                Some(Value::Number(n)) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 => {
+                    *n as i64
+                }
+                _ => {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "db.migrate() entry {} requires positive integer 'version'.",
+                            idx
+                        ),
+                        line,
+                        column,
+                    })
+                }
+            };
+            let name = match borrowed.iter().find(|(k, _)| k == "name").map(|(_, v)| v) {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+                _ => {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "db.migrate() entry {} requires non-empty string 'name'.",
+                            idx
+                        ),
+                        line,
+                        column,
+                    })
+                }
+            };
+            let sql = match borrowed.iter().find(|(k, _)| k == "sql").map(|(_, v)| v) {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+                _ => {
+                    return Err(RuntimeError {
+                        message: format!(
+                            "db.migrate() entry {} requires non-empty string 'sql'.",
+                            idx
+                        ),
+                        line,
+                        column,
+                    })
+                }
+            };
+            parsed.push((version, name, sql));
+        }
+
+        parsed.sort_by_key(|(v, _, _)| *v);
+
+        let mut applied_now: Vec<Value> = Vec::new();
+        for (version, name, sql) in parsed {
+            let already_applied: bool = conn
+                .query_row(
+                    "SELECT 1 FROM _likha_migrations WHERE version = ?1",
+                    [version],
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if already_applied {
+                continue;
+            }
+
+            conn.execute_batch("BEGIN TRANSACTION;")
+                .map_err(|err| RuntimeError {
+                    message: format!("Migration {} begin error: {}", version, err),
+                    line,
+                    column,
+                })?;
+
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            let exec_res = conn.execute_batch(&sql).and_then(|_| {
+                conn.execute(
+                    "INSERT INTO _likha_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![version, name, now],
+                )
+                .map(|_| ())
+            });
+
+            match exec_res {
+                Ok(()) => {
+                    conn.execute_batch("COMMIT;").map_err(|err| RuntimeError {
+                        message: format!("Migration {} commit error: {}", version, err),
+                        line,
+                        column,
+                    })?;
+                    applied_now.push(Value::Number(version as f64));
+                }
+                Err(err) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    return Err(RuntimeError {
+                        message: format!("Migration {} ('{}') failed: {}", version, name, err),
+                        line,
+                        column,
+                    });
+                }
+            }
+        }
+
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _likha_migrations", [], |r| r.get(0))
+            .unwrap_or(0);
+
+        Ok(Value::new_dict(vec![
+            ("applied".to_string(), Value::new_list(applied_now)),
+            ("total".to_string(), Value::Number(total as f64)),
+        ]))
     }
 }
 

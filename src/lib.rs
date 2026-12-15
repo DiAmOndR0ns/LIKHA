@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod bytecode;
 pub mod compiler;
+pub mod crypto;
 pub mod database;
 pub mod diagnostic;
 pub mod environment;
@@ -12,6 +13,7 @@ pub mod llvm_ir;
 pub mod loader;
 pub mod native;
 pub mod parser;
+pub mod project;
 pub mod repl;
 pub mod runtime;
 pub mod sema;

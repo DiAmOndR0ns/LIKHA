@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
 
 use crate::interpreter::RuntimeError;
 use crate::json;
@@ -23,6 +24,8 @@ struct RouteEntry {
 
 struct ServerState {
     routes: Vec<RouteEntry>,
+    before_middleware: Vec<Value>,
+    after_middleware: Vec<Value>,
     not_found_handler: Option<Value>,
     cors_origin: Option<String>,
 }
@@ -50,6 +53,8 @@ impl HttpServerHandle {
         Self {
             state: RefCell::new(ServerState {
                 routes: Vec::new(),
+                before_middleware: Vec::new(),
+                after_middleware: Vec::new(),
                 not_found_handler: None,
                 cors_origin: None,
             }),
@@ -81,6 +86,14 @@ impl HttpServerHandle {
             handler,
         });
         Ok(())
+    }
+
+    pub fn add_before_middleware(&self, handler: Value) {
+        self.state.borrow_mut().before_middleware.push(handler);
+    }
+
+    pub fn add_after_middleware(&self, handler: Value) {
+        self.state.borrow_mut().after_middleware.push(handler);
     }
 
     pub fn set_not_found(&self, handler: Value) {
@@ -142,7 +155,7 @@ impl ParsedRequest {
     }
 }
 
-/// Starts a routed HTTP/1.1 server for an `HttpServerHandle`.
+/// Starts a routed HTTP/1.1 server for an `HttpServerHandle` with middleware support.
 pub fn serve_server<F>(
     server: &HttpServerHandle,
     addr: &str,
@@ -152,7 +165,7 @@ pub fn serve_server<F>(
     column: usize,
 ) -> Result<(), RuntimeError>
 where
-    F: FnMut(Value, Value) -> Result<Value, RuntimeError>,
+    F: FnMut(Value, Vec<Value>) -> Result<Value, RuntimeError>,
 {
     let listener = TcpListener::bind(addr).map_err(|e| RuntimeError {
         message: format!("http server failed to bind '{}': {}", addr, e),
@@ -168,7 +181,7 @@ where
         };
 
         if let Some(req) = read_parsed_request(&stream) {
-            let (cors_origin, matched_route, allowed_methods, not_found_handler) = {
+            let (cors_origin, matched_route, allowed_methods, not_found_handler, before_mw, after_mw) = {
                 let state = server.state.borrow();
                 let mut exact: Option<(Value, Vec<(String, Value)>)> = None;
                 let mut allowed: Vec<String> = Vec::new();
@@ -190,75 +203,116 @@ where
                     exact,
                     allowed,
                     state.not_found_handler.clone(),
+                    state.before_middleware.clone(),
+                    state.after_middleware.clone(),
                 )
             };
 
-            let raw_response = if req.method == "OPTIONS" && matched_route.is_none() && cors_origin.is_some() {
+            let raw_response = if req.method == "OPTIONS"
+                && matched_route.is_none()
+                && cors_origin.is_some()
+            {
                 let mut hdrs = Vec::new();
                 apply_cors_headers(&mut hdrs, cors_origin.as_deref());
                 build_raw_response(204, &hdrs, "")
-            } else if let Some((handler, params)) = matched_route {
-                let req_val = req.into_likha_value(params);
-                match invoke_handler(handler, req_val) {
-                    Ok(resp_val) => format_http_response_with_cors(&resp_val, cors_origin.as_deref()),
-                    Err(err) => {
-                        let mut hdrs = vec![(
-                            "Content-Type".to_string(),
-                            "application/json; charset=utf-8".to_string(),
-                        )];
-                        apply_cors_headers(&mut hdrs, cors_origin.as_deref());
-                        let err_body = json::stringify(&Value::new_dict(vec![
-                            ("error".to_string(), Value::String("Internal Server Error".to_string())),
-                            ("message".to_string(), Value::String(err.message)),
-                        ]))
-                        .unwrap_or_else(|_| "{\"error\":\"Internal Server Error\"}".to_string());
-                        build_raw_response(500, &hdrs, &err_body)
-                    }
-                }
-            } else if !allowed_methods.is_empty() {
-                let allow_header = allowed_methods.join(", ");
-                let mut hdrs = vec![
-                    (
-                        "Content-Type".to_string(),
-                        "application/json; charset=utf-8".to_string(),
-                    ),
-                    ("Allow".to_string(), allow_header.clone()),
-                ];
-                apply_cors_headers(&mut hdrs, cors_origin.as_deref());
-                let body = json::stringify(&Value::new_dict(vec![
-                    ("error".to_string(), Value::String("Method Not Allowed".to_string())),
-                    ("method".to_string(), Value::String(req.method)),
-                    ("path".to_string(), Value::String(req.path)),
-                    ("allowed".to_string(), Value::String(allow_header)),
-                ]))
-                .unwrap_or_else(|_| "{\"error\":\"Method Not Allowed\"}".to_string());
-                build_raw_response(405, &hdrs, &body)
-            } else if let Some(nf_handler) = not_found_handler {
-                let req_val = req.into_likha_value(Vec::new());
-                match invoke_handler(nf_handler, req_val) {
-                    Ok(resp_val) => format_http_response_with_cors(&resp_val, cors_origin.as_deref()),
-                    Err(err) => {
-                        let mut hdrs = vec![(
-                            "Content-Type".to_string(),
-                            "text/plain; charset=utf-8".to_string(),
-                        )];
-                        apply_cors_headers(&mut hdrs, cors_origin.as_deref());
-                        build_raw_response(500, &hdrs, &format!("Internal Server Error: {}", err.message))
-                    }
-                }
             } else {
-                let mut hdrs = vec![(
-                    "Content-Type".to_string(),
-                    "application/json; charset=utf-8".to_string(),
-                )];
-                apply_cors_headers(&mut hdrs, cors_origin.as_deref());
-                let body = json::stringify(&Value::new_dict(vec![
-                    ("error".to_string(), Value::String("Not Found".to_string())),
-                    ("method".to_string(), Value::String(req.method)),
-                    ("path".to_string(), Value::String(req.path)),
-                ]))
-                .unwrap_or_else(|_| "{\"error\":\"Not Found\"}".to_string());
-                build_raw_response(404, &hdrs, &body)
+                let req_method = req.method.clone();
+                let req_path = req.path.clone();
+                let (matched_handler, params) = match matched_route {
+                    Some((h, p)) => (Some(h), p),
+                    None => (None, Vec::new()),
+                };
+                let req_val = req.into_likha_value(params);
+
+                // 1. Run `before` middleware (`app.use(fn(req))`). Non-null return short-circuits.
+                let mut short_circuit: Option<Value> = None;
+                for mw in before_mw {
+                    match invoke_handler(mw, vec![req_val.clone()]) {
+                        Ok(Value::Null) => {}
+                        Ok(resp) => {
+                            short_circuit = Some(resp);
+                            break;
+                        }
+                        Err(err) => {
+                            short_circuit = Some(make_error_response_dict(500, &err.message));
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Dispatch route handler (if not short-circuited by middleware).
+                let initial_resp = if let Some(resp) = short_circuit {
+                    resp
+                } else if let Some(handler) = matched_handler {
+                    match invoke_handler(handler, vec![req_val.clone()]) {
+                        Ok(resp) => resp,
+                        Err(err) => make_error_response_dict(500, &err.message),
+                    }
+                } else if !allowed_methods.is_empty() {
+                    let allow_header = allowed_methods.join(", ");
+                    let body = json::stringify(&Value::new_dict(vec![
+                        (
+                            "error".to_string(),
+                            Value::String("Method Not Allowed".to_string()),
+                        ),
+                        ("method".to_string(), Value::String(req_method)),
+                        ("path".to_string(), Value::String(req_path)),
+                        ("allowed".to_string(), Value::String(allow_header.clone())),
+                    ]))
+                    .unwrap_or_else(|_| "{\"error\":\"Method Not Allowed\"}".to_string());
+                    Value::new_dict(vec![
+                        ("status".to_string(), Value::Number(405.0)),
+                        (
+                            "headers".to_string(),
+                            Value::new_dict(vec![
+                                (
+                                    "Content-Type".to_string(),
+                                    Value::String("application/json; charset=utf-8".to_string()),
+                                ),
+                                ("Allow".to_string(), Value::String(allow_header)),
+                            ]),
+                        ),
+                        ("body".to_string(), Value::String(body)),
+                    ])
+                } else if let Some(nf_handler) = not_found_handler {
+                    match invoke_handler(nf_handler, vec![req_val.clone()]) {
+                        Ok(resp) => resp,
+                        Err(err) => make_error_response_dict(500, &err.message),
+                    }
+                } else {
+                    let body = json::stringify(&Value::new_dict(vec![
+                        ("error".to_string(), Value::String("Not Found".to_string())),
+                        ("method".to_string(), Value::String(req_method)),
+                        ("path".to_string(), Value::String(req_path)),
+                    ]))
+                    .unwrap_or_else(|_| "{\"error\":\"Not Found\"}".to_string());
+                    Value::new_dict(vec![
+                        ("status".to_string(), Value::Number(404.0)),
+                        (
+                            "headers".to_string(),
+                            Value::new_dict(vec![(
+                                "Content-Type".to_string(),
+                                Value::String("application/json; charset=utf-8".to_string()),
+                            )]),
+                        ),
+                        ("body".to_string(), Value::String(body)),
+                    ])
+                };
+
+                // 3. Normalize response & run `after` middleware hooks (`app.after(fn(req, res))`).
+                let mut resp_dict = normalize_to_response_dict(&initial_resp);
+                for amw in after_mw {
+                    match invoke_handler(amw, vec![req_val.clone(), resp_dict.clone()]) {
+                        Ok(Value::Null) => {}
+                        Ok(updated) => resp_dict = normalize_to_response_dict(&updated),
+                        Err(err) => {
+                            resp_dict = make_error_response_dict(500, &err.message);
+                            break;
+                        }
+                    }
+                }
+
+                format_http_response_with_cors(&resp_dict, cors_origin.as_deref())
             };
 
             let _ = stream.write_all(raw_response.as_bytes());
@@ -274,6 +328,329 @@ where
     }
 
     Ok(())
+}
+
+/// Pure-Rust synchronous HTTP/1.1 client for `http.get`, `http.post`, and `http.request`.
+pub fn send_http_request(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    extra_headers: &[(String, String)],
+    line: usize,
+    column: usize,
+) -> Result<Value, RuntimeError> {
+    let err = |msg: String| RuntimeError {
+        message: msg,
+        line,
+        column,
+    };
+
+    let (host, port, path) = parse_http_url(url, line, column)?;
+    let connect_addr = format!("{}:{}", host, port);
+    let mut stream = TcpStream::connect(&connect_addr)
+        .map_err(|e| err(format!("HTTP client failed to connect to '{}': {}", connect_addr, e)))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let mut headers: Vec<(String, String)> = extra_headers.to_vec();
+    let mut body_str = String::new();
+    let mut auto_json = false;
+    if let Some(b) = body {
+        match b {
+            Value::Null => {}
+            Value::String(s) => body_str = s.clone(),
+            Value::Dict(_) | Value::List(_) | Value::Tuple(_) | Value::Instance(_) => {
+                body_str = json::stringify(b)
+                    .map_err(|m| err(format!("HTTP client JSON encode error: {}", m)))?;
+                auto_json = true;
+            }
+            other => body_str = other.to_string(),
+        }
+    }
+
+    if auto_json
+        && !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        headers.push((
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        ));
+    }
+
+    let host_header = if port == 80 {
+        host.clone()
+    } else {
+        format!("{}:{}", host, port)
+    };
+    let method_upper = method.trim().to_ascii_uppercase();
+    let mut raw_req = format!("{} {} HTTP/1.1\r\n", method_upper, path);
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        raw_req.push_str(&format!("Host: {}\r\n", host_header));
+    }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+    {
+        raw_req.push_str("User-Agent: Likha/1.3\r\n");
+    }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
+    {
+        raw_req.push_str("Connection: close\r\n");
+    }
+    for (k, v) in &headers {
+        raw_req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    if !body_str.is_empty()
+        || matches!(method_upper.as_str(), "POST" | "PUT" | "PATCH")
+    {
+        if !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        {
+            raw_req.push_str(&format!("Content-Length: {}\r\n", body_str.len()));
+        }
+    }
+    raw_req.push_str("\r\n");
+    raw_req.push_str(&body_str);
+
+    stream
+        .write_all(raw_req.as_bytes())
+        .map_err(|e| err(format!("HTTP client write failed: {}", e)))?;
+    stream
+        .flush()
+        .map_err(|e| err(format!("HTTP client flush failed: {}", e)))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    let n = reader
+        .read_line(&mut status_line)
+        .map_err(|e| err(format!("HTTP client failed to read status line: {}", e)))?;
+    if n == 0 {
+        return Err(err("HTTP client received empty response.".to_string()));
+    }
+    let status_parts: Vec<&str> = status_line.split_whitespace().collect();
+    let status_code = status_parts
+        .get(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| err(format!("Invalid HTTP status line: '{}'", status_line.trim())))?;
+
+    let mut resp_headers: Vec<(String, Value)> = Vec::new();
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+
+    loop {
+        let mut hline = String::new();
+        let read = reader
+            .read_line(&mut hline)
+            .map_err(|e| err(format!("HTTP client header read failed: {}", e)))?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = hline.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val.parse::<usize>().ok();
+            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+            if let Some((_, existing)) = resp_headers.iter_mut().find(|(ek, _)| ek == &key) {
+                *existing = Value::String(val);
+            } else {
+                resp_headers.push((key, Value::String(val)));
+            }
+        }
+    }
+
+    let resp_body = if is_chunked {
+        read_chunked_body(&mut reader)?
+    } else if let Some(len) = content_length {
+        let mut buf = vec![0u8; len];
+        reader
+            .read_exact(&mut buf)
+            .map_err(|e| err(format!("HTTP client body read failed: {}", e)))?;
+        String::from_utf8_lossy(&buf).to_string()
+    } else {
+        let mut buf = Vec::new();
+        reader
+            .read_to_end(&mut buf)
+            .map_err(|e| err(format!("HTTP client body read failed: {}", e)))?;
+        String::from_utf8_lossy(&buf).to_string()
+    };
+
+    let parsed_json = parse_optional_json_body(&resp_headers, &resp_body);
+    Ok(Value::new_dict(vec![
+        ("status".to_string(), Value::Number(status_code as f64)),
+        ("headers".to_string(), Value::new_dict(resp_headers)),
+        ("body".to_string(), Value::String(resp_body)),
+        ("json".to_string(), parsed_json),
+    ]))
+}
+
+fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<String, RuntimeError> {
+    let mut out = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
+            break;
+        }
+        let hex = size_line.trim().split(';').next().unwrap_or("0");
+        let size = usize::from_str_radix(hex, 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; size];
+        if reader.read_exact(&mut chunk).is_err() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+        let mut crlf = String::new();
+        let _ = reader.read_line(&mut crlf);
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
+}
+
+fn parse_http_url(url: &str, line: usize, column: usize) -> Result<(String, u16, String), RuntimeError> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") {
+        return Err(RuntimeError {
+            message: "HTTPS is not yet supported in the built-in HTTP client; use http:// URLs."
+                .to_string(),
+            line,
+            column,
+        });
+    }
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return Err(RuntimeError {
+            message: format!("HTTP client URL '{}' must start with 'http://'.", url),
+            line,
+            column,
+        });
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() {
+        return Err(RuntimeError {
+            message: format!("Missing host in URL '{}'.", url),
+            line,
+            column,
+        });
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => {
+            let parsed = p.parse::<u16>().map_err(|_| RuntimeError {
+                message: format!("Invalid port '{}' in URL '{}'.", p, url),
+                line,
+                column,
+            })?;
+            (h.to_string(), parsed)
+        }
+        None => (authority.to_string(), 80),
+    };
+    Ok((host, port, path))
+}
+
+fn make_error_response_dict(status: u16, message: &str) -> Value {
+    let body = json::stringify(&Value::new_dict(vec![
+        (
+            "error".to_string(),
+            Value::String("Internal Server Error".to_string()),
+        ),
+        ("message".to_string(), Value::String(message.to_string())),
+    ]))
+    .unwrap_or_else(|_| "{\"error\":\"Internal Server Error\"}".to_string());
+    Value::new_dict(vec![
+        ("status".to_string(), Value::Number(status as f64)),
+        (
+            "headers".to_string(),
+            Value::new_dict(vec![(
+                "Content-Type".to_string(),
+                Value::String("application/json; charset=utf-8".to_string()),
+            )]),
+        ),
+        ("body".to_string(), Value::String(body)),
+    ])
+}
+
+fn normalize_to_response_dict(val: &Value) -> Value {
+    match val {
+        Value::Dict(entries) => {
+            let borrowed = entries.borrow();
+            let is_response_dict = borrowed
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "status" | "body" | "headers"));
+            if !is_response_dict {
+                let json_body = json::stringify(val).unwrap_or_else(|_| val.to_string());
+                return Value::new_dict(vec![
+                    ("status".to_string(), Value::Number(200.0)),
+                    (
+                        "headers".to_string(),
+                        Value::new_dict(vec![(
+                            "Content-Type".to_string(),
+                            Value::String("application/json; charset=utf-8".to_string()),
+                        )]),
+                    ),
+                    ("body".to_string(), Value::String(json_body)),
+                ]);
+            }
+            let mut status = 200.0;
+            let mut body = String::new();
+            let mut headers_val: Option<Value> = None;
+            for (k, v) in borrowed.iter() {
+                match k.as_str() {
+                    "status" => {
+                        if let Value::Number(n) = v {
+                            status = *n;
+                        }
+                    }
+                    "body" => {
+                        body = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                    }
+                    "headers" => {
+                        if matches!(v, Value::Dict(_)) {
+                            headers_val = Some(v.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let headers = headers_val.unwrap_or_else(|| {
+                Value::new_dict(vec![(
+                    "Content-Type".to_string(),
+                    Value::String("text/plain; charset=utf-8".to_string()),
+                )])
+            });
+            Value::new_dict(vec![
+                ("status".to_string(), Value::Number(status)),
+                ("headers".to_string(), headers),
+                ("body".to_string(), Value::String(body)),
+            ])
+        }
+        other => Value::new_dict(vec![
+            ("status".to_string(), Value::Number(200.0)),
+            (
+                "headers".to_string(),
+                Value::new_dict(vec![(
+                    "Content-Type".to_string(),
+                    Value::String("text/plain; charset=utf-8".to_string()),
+                )]),
+            ),
+            ("body".to_string(), Value::String(other.to_string())),
+        ]),
+    }
 }
 
 /// Starts a low-level synchronous HTTP/1.1 server on `addr`, invoking `dispatch(req_value)`
@@ -333,10 +710,7 @@ fn normalize_pattern(pattern: &str, line: usize, column: usize) -> Result<String
     let trimmed = pattern.trim();
     if trimmed.is_empty() || !trimmed.starts_with('/') {
         return Err(RuntimeError {
-            message: format!(
-                "HTTP route pattern '{}' must start with '/'.",
-                pattern
-            ),
+            message: format!("HTTP route pattern '{}' must start with '/'.", pattern),
             line,
             column,
         });
@@ -585,16 +959,13 @@ fn format_http_response_with_cors(val: &Value, cors_origin: Option<&str>) -> Str
                 }
             }
 
-            // If a handler returned a plain data dict (no status/body/headers keys),
-            // automatically serialize it as JSON with 200 OK!
             if !is_response_dict {
                 headers.push((
                     "Content-Type".to_string(),
                     "application/json; charset=utf-8".to_string(),
                 ));
                 apply_cors_headers(&mut headers, cors_origin);
-                let json_body =
-                    json::stringify(val).unwrap_or_else(|_| val.to_string());
+                let json_body = json::stringify(val).unwrap_or_else(|_| val.to_string());
                 return build_raw_response(200, &headers, &json_body);
             }
 
@@ -683,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_static_and_parameterized_routes() {
+    fn matches_static_and_parameterized_routes_and_parses_urls() {
         let segs = parse_route_segments("/students/:id/courses/:code");
         let params = match_route(&segs, "/students/42/courses/BSIT%20101").expect("should match");
         assert_eq!(
@@ -695,5 +1066,11 @@ mod tests {
         );
         assert!(match_route(&segs, "/students/42").is_none());
         assert!(match_route(&parse_route_segments("/"), "/").is_some());
+
+        let (host, port, path) = parse_http_url("http://127.0.0.1:8080/api/items?a=1", 1, 1).unwrap();
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 8080);
+        assert_eq!(path, "/api/items?a=1");
+        assert!(parse_http_url("https://example.com", 1, 1).is_err());
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "student-api"
+version = "1.0.0"
+entry = "src/main.src"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[database]
+uri = "sqlite://data/students.db"

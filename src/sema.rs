@@ -616,14 +616,22 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::DbClose
         | Builtin::DbIsOpen
         | Builtin::DbLastInsertId
-        | Builtin::HttpServerRoutes => Arity::Exact(1),
+        | Builtin::HttpServerRoutes
+        | Builtin::CryptoSha256
+        | Builtin::CryptoHashPassword => Arity::Exact(1),
         Builtin::Push
         | Builtin::Remove
         | Builtin::Split
         | Builtin::Join
         | Builtin::WriteFile
         | Builtin::IsInstance
-        | Builtin::HttpServerNotFound => Arity::Exact(2),
+        | Builtin::DbMigrate
+        | Builtin::HttpServerNotFound
+        | Builtin::HttpServerUse
+        | Builtin::HttpServerAfter
+        | Builtin::CryptoHmacSha256
+        | Builtin::CryptoVerifyPassword
+        | Builtin::CryptoJwtVerify => Arity::Exact(2),
         Builtin::Replace
         | Builtin::HttpServerGet
         | Builtin::HttpServerPost
@@ -631,18 +639,21 @@ fn builtin_arity(builtin: Builtin) -> Arity {
         | Builtin::HttpServerPatch
         | Builtin::HttpServerDelete => Arity::Exact(3),
         Builtin::HttpServerRoute => Arity::Exact(4),
-        Builtin::HttpServerEnableCors => Arity::Range(1, 2),
+        Builtin::HttpServerEnableCors | Builtin::HttpClientGet => Arity::Range(1, 2),
         Builtin::Slice
         | Builtin::HttpServe
         | Builtin::DbExecute
         | Builtin::DbQuery
         | Builtin::DbQueryOne
         | Builtin::HttpResponse
-        | Builtin::HttpServerStart => Arity::Range(2, 3),
+        | Builtin::HttpClientPost
+        | Builtin::HttpServerStart
+        | Builtin::CryptoJwtSign => Arity::Range(2, 3),
+        Builtin::HttpClientRequest => Arity::Range(2, 4),
         Builtin::Range | Builtin::HttpJson | Builtin::HttpText | Builtin::HttpHtml => {
             Arity::Range(1, 3)
         }
-        Builtin::Input => Arity::Range(0, 1),
+        Builtin::Input | Builtin::CryptoRandomHex => Arity::Range(0, 1),
         Builtin::Min | Builtin::Max => Arity::AtLeast(1),
     }
 }

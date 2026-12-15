@@ -1,7 +1,7 @@
 # LIKHA — Compiler Architecture and Cross-Platform Development Blueprint
 
 **Project:** Likha Programming Language  
-**Current Version:** v1.1.0  
+**Current Version:** v1.3.0  
 **Implementation Language:** Rust  
 **Language Type:** Dynamically typed, general-purpose programming language  
 **Execution Model:** Tree-walk interpreter (`src/interpreter.rs`), Stack Bytecode VM (`src/vm.rs`), Standalone Native Executables (`src/native.rs`), & LLVM IR Backend (`src/llvm_ir.rs`)  
@@ -91,7 +91,8 @@ likha/
 
 | Command | Purpose | Status |
 |---|---|---|
-| `likha run <file.src\|file.lbc>` | Execute `.src` (interpreter) or `.lbc` (VM) | Implemented |
+| `likha init [project-name]` | Scaffold a modular Likha backend project (`likha.toml`, `src/`, `config/`, `data/`, `public/`) | Implemented |
+| `likha run [file.src\|file.lbc]` | Execute `.src` (interpreter), `.lbc` (VM), or project entry from `likha.toml` | Implemented |
 | `likha run --vm <file.src>` | Compile and execute `.src` directly on the VM | Implemented |
 | `likha check <file.src>` | Run lex, parse, and semantic checks without executing | Implemented |
 | `likha tokens <file.src>` | Print lexer token stream | Implemented |
@@ -122,3 +123,6 @@ likha/
 | v1.1.0 | Scripting & Backend Stdlib: Namespaced modules (`import "..." as alias`), zero-dep JSON (`json_parse`, `json_stringify`), OS/shell helpers (`cwd`, `list_dir`, `make_dir`, `delete_file`, `time_ms`, `sleep`, `shell`), & built-in HTTP/1.1 server (`http_serve`) across Interpreter + VM + Standalone `.exe` | Done |
 | v1.2.0 (Phase 1) | Native SQLite Database Connectivity: `import database` native module, triple-quoted multiline SQL (`"""..."""`), bundled `rusqlite`, parameterized `db.execute` / `db.query` / `db.query_one`, transactions (`begin`/`commit`/`rollback`), & `Value::NativeBoundMethod` across Interpreter + VM + Standalone `.exe` | Done |
 | v1.2.0 (Phase 2) | HTTP Backend Framework: `import http` native module (`http.create_server()`, `http.json/text/html/response`), `GET`/`POST`/`PUT`/`PATCH`/`DELETE` routing, `:param` route extraction, auto-JSON `req["json"]`, CORS, & 404/405/500 handling across Interpreter + VM + Standalone `.exe` | Done |
+| v1.2.0 (Phase 3) | Database-Driven REST API: Full modular Student Management REST API (`examples/student_api/`) written 100% in Likha (`import http` + `import database`), parameterized SQLite CRUD repository, request validation, & end-to-end Interpreter/VM/standalone `.exe` tests | Done |
+| v1.2.0 (Phase 4 & 5) | Backend Project Tooling & Complete App: `likha init [project-name]` scaffolder (`src/project.rs`), `likha.toml` manifest-aware `check` / `run` / `build`, & complete pure-Likha Student Management backend with web UI | Done |
+| v1.3.0 (Phase 6A) | Production Backend Core: HTTP middleware (`app.use`, `app.after`), pure-Rust `import crypto` (SHA-256, HMAC-SHA256, PBKDF2 password hashing, HS256 JWT), transactional SQLite migrations (`db.migrate`), & built-in HTTP/1.1 client (`http.get`/`post`/`request`) | Done |

@@ -1,0 +1,160 @@
+# Likha Backend Roadmap — Phase 6: Auth (JWT + PBKDF2), Migrations & Middleware Demo
+# Run with:
+#   likha run --vm --release examples\phase6_auth_api.src
+
+import http
+import database
+import crypto
+
+let JWT_SECRET = env_get("JWT_SECRET")
+if JWT_SECRET == null or len(trim(JWT_SECRET)) == 0:
+    JWT_SECRET = "likha-dev-secret-change-me"
+
+let db_uri = env_get("LIKHA_DB_URI")
+if db_uri == null or len(trim(db_uri)) == 0:
+    db_uri = "sqlite://:memory:"
+
+let db = database.connect(db_uri)
+
+# Idempotent transactional schema migrations
+let mig = db.migrate([
+    {
+        "version": 1,
+        "name": "create_users",
+        "sql": """
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user'
+            );
+        """,
+    },
+    {
+        "version": 2,
+        "name": "create_secrets",
+        "sql": """
+            CREATE TABLE secrets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                note TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            );
+        """,
+    },
+])
+print("Migrations applied: " + str(mig["applied"]) + " (total=" + str(mig["total"]) + ")")
+
+let app = http.create_server()
+app.enable_cors("*")
+
+# Middleware 1: stamp request start time
+fn timer_middleware(req):
+    req["started_at"] = time_ms()
+    return null
+
+# Middleware 2: JWT Bearer guard for all /api/* routes
+fn auth_middleware(req):
+    let path = req["path"]
+    if len(path) >= 5 and slice(path, 0, 5) == "/api/":
+        if !("authorization" in req["headers"]):
+            return http.json(401, {"error": "Missing Authorization header."})
+        let auth = req["headers"]["authorization"]
+        if len(auth) <= 7 or slice(auth, 0, 7) != "Bearer ":
+            return http.json(401, {"error": "Expected 'Bearer <token>' header."})
+        let token = trim(slice(auth, 7, len(auth)))
+        try:
+            let claims = crypto.jwt_verify(token, JWT_SECRET)
+            req["user"] = claims
+            return null
+        catch err:
+            return http.json(401, {"error": err})
+    return null
+
+# After-middleware: inject server header & log request latency
+fn logger_after(req, res):
+    res["headers"]["X-Powered-By"] = "Likha/1.3"
+    let elapsed = time_ms() - req["started_at"]
+    print("[" + req["method"] + "] " + req["path"] + " -> " + str(res["status"]) + " (" + str(elapsed) + " ms)")
+    return null
+
+app.use(timer_middleware)
+app.use(auth_middleware)
+app.after(logger_after)
+
+fn register(req):
+    let data = req["json"]
+    if data == null or !("username" in data) or !("password" in data):
+        return http.json(400, {"error": "Fields 'username' and 'password' are required."})
+    let username = trim(str(data["username"]))
+    let password = str(data["password"])
+    if len(username) < 3 or len(password) < 6:
+        return http.json(400, {"error": "Username must be >= 3 chars and password >= 6 chars."})
+    let pw_hash = crypto.hash_password(password)
+    try:
+        let res = db.execute(
+            "INSERT INTO users (username, password_hash) VALUES (?, ?)",
+            [username, pw_hash]
+        )
+        return http.json(201, {"id": res["last_insert_id"], "username": username})
+    catch err:
+        return http.json(409, {"error": "Username already exists."})
+
+fn login(req):
+    let data = req["json"]
+    if data == null or !("username" in data) or !("password" in data):
+        return http.json(400, {"error": "Fields 'username' and 'password' are required."})
+    let user = db.query_one(
+        "SELECT id, username, password_hash, role FROM users WHERE username = ?",
+        [trim(str(data["username"]))]
+    )
+    if user == null or !crypto.verify_password(str(data["password"]), user["password_hash"]):
+        return http.json(401, {"error": "Invalid username or password."})
+    let token = crypto.jwt_sign(
+        {"user_id": user["id"], "username": user["username"], "role": user["role"]},
+        JWT_SECRET,
+        3600
+    )
+    return http.json(200, {"token": token, "username": user["username"]})
+
+fn get_me(req):
+    return http.json(200, {"user": req["user"]})
+
+fn add_secret(req):
+    let data = req["json"]
+    if data == null or !("note" in data):
+        return http.json(400, {"error": "Field 'note' is required."})
+    let user_id = req["user"]["user_id"]
+    let res = db.execute(
+        "INSERT INTO secrets (user_id, note) VALUES (?, ?)",
+        [user_id, str(data["note"])]
+    )
+    return http.json(201, {"id": res["last_insert_id"], "note": str(data["note"])})
+
+fn list_secrets(req):
+    let user_id = req["user"]["user_id"]
+    let rows = db.query(
+        "SELECT id, note FROM secrets WHERE user_id = ? ORDER BY id ASC",
+        [user_id]
+    )
+    return http.json(200, {"secrets": rows, "count": len(rows)})
+
+app.get("/health", fn(req): http.json(200, {"status": "ok"}))
+app.post("/auth/register", register)
+app.post("/auth/login", login)
+app.get("/api/me", get_me)
+app.post("/api/secrets", add_secret)
+app.get("/api/secrets", list_secrets)
+
+let addr = env_get("LIKHA_ADDR")
+if addr == null or len(trim(addr)) == 0:
+    addr = "127.0.0.1:8080"
+
+let max_req = env_get("LIKHA_MAX_REQUESTS")
+print("Likha Phase 6 Auth API listening on http://" + addr)
+if max_req != null and len(trim(max_req)) > 0:
+    app.start(addr, num(trim(max_req)))
+else:
+    app.start(addr)
+
+db.close()

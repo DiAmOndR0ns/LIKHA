@@ -1,0 +1,35 @@
+# Student Management API — Configuration Module
+
+fn default_db_uri():
+    if file_exists("src/main.src"):
+        make_dir("data")
+        return "sqlite://data/students.db"
+    make_dir("examples/student_api/data")
+    return "sqlite://examples/student_api/data/students.db"
+
+fn get_db_uri():
+    let custom = env_get("LIKHA_DB_URI")
+    if custom != null and len(trim(custom)) > 0:
+        return trim(custom)
+    return default_db_uri()
+
+fn get_server_addr():
+    let custom_addr = env_get("LIKHA_ADDR")
+    if custom_addr != null and len(trim(custom_addr)) > 0:
+        return trim(custom_addr)
+    let port = env_get("PORT")
+    if port != null and len(trim(port)) > 0:
+        return "127.0.0.1:" + trim(port)
+    return "127.0.0.1:8080"
+
+fn get_max_requests():
+    let raw = env_get("LIKHA_MAX_REQUESTS")
+    if raw == null or len(trim(raw)) == 0:
+        return null
+    try:
+        let n = num(trim(raw))
+        if n >= 1:
+            return n
+        return null
+    catch err:
+        return null

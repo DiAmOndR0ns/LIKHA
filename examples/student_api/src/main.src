@@ -1,0 +1,33 @@
+# Likha Backend Roadmap — Phase 3: Student Management REST API
+# Run with:
+#   likha run examples\student_api\src\main.src
+#   likha run --vm --release examples\student_api\src\main.src
+# Or compile into a standalone executable:
+#   likha build examples\student_api\src\main.src --emit exe --release -o target\student_api.exe
+
+import http
+import "../config/database.src" as cfg
+import "database.src" as db_mod
+import "students.src" as students_mod
+import "routes.src" as routes_mod
+
+let db_uri = cfg.get_db_uri()
+let addr = cfg.get_server_addr()
+let max_requests = cfg.get_max_requests()
+
+let db = db_mod.init_database(db_uri)
+let repo = students_mod.StudentRepository(db)
+
+let app = http.create_server()
+app.enable_cors("*")
+routes_mod.register_routes(app, repo)
+
+print("Student Management API listening on http://" + addr)
+print("Database: " + db.path)
+
+if max_requests != null:
+    app.start(addr, max_requests)
+else:
+    app.start(addr)
+
+db.close()

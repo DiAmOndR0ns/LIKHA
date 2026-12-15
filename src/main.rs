@@ -8,8 +8,8 @@ use std::{env, fs, process};
 
 use likha::target::{EmitKind, Target};
 use likha::{
-    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, native, parser, repl,
-    sema, token, vm,
+    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, native, parser,
+    project, repl, sema, token, vm,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -333,13 +333,26 @@ fn build_command(args: &[&str]) {
         i += 1;
     }
 
-    let path = match input_path {
-        Some(p) => p,
-        None => {
-            eprintln!("Usage: likha build <file.src> [--emit lbc|exe|ll|llvm-exe] [--target <triple>] [--release] [-o <output>]");
+    let manifest = match project::ProjectManifest::load_from_dir(Path::new(".")) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("{}", err);
             process::exit(1);
         }
     };
+
+    let (path_owned, project_name) = match input_path {
+        Some(p) => (p.to_string(), None),
+        None => match manifest {
+            Some(m) => (m.entry, Some(m.name)),
+            None => {
+                eprintln!("Usage: likha build [file.src] [--emit lbc|exe|ll|llvm-exe] [--target <triple>] [--release] [-o <output>]");
+                eprintln!("Hint: Run inside a project with 'likha.toml' or specify a .src file.");
+                process::exit(1);
+            }
+        },
+    };
+    let path = path_owned.as_str();
 
     let resolved_target = target.unwrap_or(match emit {
         EmitKind::Lbc => Target::LbcVm,
@@ -366,7 +379,13 @@ fn build_command(args: &[&str]) {
         process::exit(1);
     }
 
-    let out_file = output_path.unwrap_or_else(|| default_output_path(path, emit, resolved_target));
+    let out_file = output_path.unwrap_or_else(|| {
+        if let Some(ref pkg_name) = project_name {
+            default_output_path(pkg_name, emit, resolved_target)
+        } else {
+            default_output_path(path, emit, resolved_target)
+        }
+    });
     progress.set_message(format!("Building '{}'...", out_file.display()));
 
     match emit {
@@ -585,16 +604,68 @@ fn print_targets() {
     }
 }
 
+fn init_command(project_arg: Option<&str>) {
+    let (target_dir, explicit_name) = match project_arg {
+        Some(name) => (PathBuf::from(name), Some(name)),
+        None => (PathBuf::from("."), None),
+    };
+    match project::init_project(&target_dir, explicit_name) {
+        Ok(summary) => {
+            println!(
+                "Initialized Likha backend project '{}' in '{}':",
+                summary.project_name,
+                summary.root_dir.display()
+            );
+            for file in &summary.created_files {
+                println!("  + {}", file);
+            }
+            println!("\nNext steps:");
+            if let Some(dir_name) = project_arg {
+                println!("  cd {}", dir_name);
+            }
+            println!("  likha check");
+            println!("  likha run --vm --release");
+            println!("  likha build --emit exe --release");
+        }
+        Err(err) => {
+            eprintln!("{}", err);
+            process::exit(1);
+        }
+    }
+}
+
+fn resolve_manifest_entry_or_exit(cmd: &str) -> String {
+    match project::ProjectManifest::load_from_dir(Path::new(".")) {
+        Ok(Some(manifest)) => manifest.entry,
+        Ok(None) => {
+            eprintln!(
+                "No file specified and no '{}' found in the current directory.",
+                project::MANIFEST_FILE
+            );
+            eprintln!(
+                "Usage: likha {} <file.src>  (or run 'likha init <project>' to create a project)",
+                cmd
+            );
+            process::exit(1);
+        }
+        Err(err) => {
+            eprintln!("{}", err);
+            process::exit(1);
+        }
+    }
+}
+
 fn print_usage() {
     println!("Likha v{} — Write once. Build anywhere.", VERSION);
     println!("Usage:");
     println!("  likha                                           Start the interactive REPL");
     println!("  likha repl                                      Start the interactive REPL");
-    println!("  likha run <file.src|file.lbc>                   Execute source (interpreter) or bytecode (VM)");
-    println!("  likha run --vm [--release] <file.src>           Compile and execute directly on the Likha VM");
+    println!("  likha init [project-name]                       Scaffold a new Likha backend project");
+    println!("  likha run [file.src|file.lbc]                   Execute source (interpreter), bytecode (VM), or project");
+    println!("  likha run --vm [--release] [file.src]           Compile and execute on the Likha VM (uses likha.toml if omitted)");
     println!("  likha <file.src|file.lbc>                       Execute a file (shorthand)");
-    println!("  likha check <file.src>                          Validate syntax and semantics");
-    println!("  likha build <file.src> [options]                Compile source file");
+    println!("  likha check [file.src]                          Validate syntax and semantics (uses likha.toml if omitted)");
+    println!("  likha build [file.src] [options]                Compile source or project (uses likha.toml if omitted)");
     println!("      --emit <lbc|exe|ll|llvm-exe>                Output format (default: lbc)");
     println!("      --target <triple>                           Target triple (see 'likha target list')");
     println!("      --release                                   Enable optimizations");
@@ -642,6 +713,16 @@ fn main() {
         ["--version"] | ["-V"] => {
             println!("Likha v{}", VERSION);
         }
+        ["init"] => {
+            init_command(None);
+        }
+        ["init", name] => {
+            init_command(Some(name));
+        }
+        ["check"] => {
+            let entry = resolve_manifest_entry_or_exit("check");
+            check_file(&entry);
+        }
         ["check", path] => {
             check_file(path);
         }
@@ -669,11 +750,23 @@ fn main() {
             let program = parse_or_exit(tokens, &source, path);
             println!("{:#?}", program);
         }
+        ["run", "--vm", "--release"] | ["run", "--release", "--vm"] => {
+            let entry = resolve_manifest_entry_or_exit("run --vm --release");
+            run_src_on_vm(&entry, true);
+        }
         ["run", "--vm", "--release", path] | ["run", "--release", "--vm", path] => {
             run_src_on_vm(path, true);
         }
+        ["run", "--vm"] => {
+            let entry = resolve_manifest_entry_or_exit("run --vm");
+            run_src_on_vm(&entry, false);
+        }
         ["run", "--vm", path] => {
             run_src_on_vm(path, false);
+        }
+        ["run"] => {
+            let entry = resolve_manifest_entry_or_exit("run");
+            run_file(&entry);
         }
         ["run", path] => {
             run_file(path);

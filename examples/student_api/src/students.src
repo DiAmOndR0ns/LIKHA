@@ -1,0 +1,53 @@
+# Student Management API — Data Access / Repository Layer
+# All SQL queries use positional `?` parameters to prevent SQL injection.
+
+class StudentRepository:
+    fn init(self, db):
+        self.db = db
+
+    fn find_all(self):
+        return self.db.query("""
+            SELECT id, name, course, year_level, gpa
+            FROM students
+            ORDER BY id ASC
+        """)
+
+    fn find_by_id(self, student_id):
+        return self.db.query_one(
+            """
+            SELECT id, name, course, year_level, gpa
+            FROM students
+            WHERE id = ?
+            """,
+            [student_id]
+        )
+
+    fn create(self, name, course, year_level, gpa):
+        let res = self.db.execute(
+            """
+            INSERT INTO students (name, course, year_level, gpa)
+            VALUES (?, ?, ?, ?)
+            """,
+            [name, course, year_level, gpa]
+        )
+        return self.find_by_id(res["last_insert_id"])
+
+    fn update(self, student_id, name, course, year_level, gpa):
+        let res = self.db.execute(
+            """
+            UPDATE students
+            SET name = ?, course = ?, year_level = ?, gpa = ?
+            WHERE id = ?
+            """,
+            [name, course, year_level, gpa, student_id]
+        )
+        if res["changes"] == 0:
+            return null
+        return self.find_by_id(student_id)
+
+    fn delete(self, student_id):
+        let res = self.db.execute(
+            "DELETE FROM students WHERE id = ?",
+            [student_id]
+        )
+        return res["changes"] > 0

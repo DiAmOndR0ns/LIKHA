@@ -95,7 +95,7 @@ fn resolve_stmts(
                 if !is_supported_native_module(&path) {
                     return Err(LoadError {
                         message: format!(
-                            "[line {}, column {}] Unknown native module '{}'. Available native modules: database, http.",
+                            "[line {}, column {}] Unknown native module '{}'. Available native modules: database, http, crypto.",
                             stmt.line, stmt.column, path
                         ),
                     });
@@ -362,5 +362,5 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 }
 
 fn is_supported_native_module(name: &str) -> bool {
-    matches!(name, "database" | "http")
+    matches!(name, "database" | "http" | "crypto")
 }
