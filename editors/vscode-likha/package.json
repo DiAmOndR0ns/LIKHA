@@ -1,8 +1,8 @@
 {
   "name": "likha-lang",
   "displayName": "Likha Language",
-  "description": "Syntax highlighting, Language Server Protocol (LSP) diagnostics, autocomplete, hover docs, go-to-definition, signature help, and snippets for Likha (.src).",
-  "version": "1.4.0",
+  "description": "Syntax highlighting, Language Server Protocol (LSP) diagnostics, formatting, autocomplete, hover docs, go-to-definition, signature help, DAP debugging, and snippets for Likha (.src).",
+  "version": "1.5.0",
   "publisher": "likha-lang",
   "engines": {
     "vscode": "^1.75.0"
@@ -10,10 +10,14 @@
   "categories": [
     "Programming Languages",
     "Snippets",
-    "Linters"
+    "Linters",
+    "Formatters",
+    "Debuggers"
   ],
   "activationEvents": [
-    "onLanguage:likha"
+    "onLanguage:likha",
+    "onDebugInitialConfigurations",
+    "onDebugResolve:likha"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -43,13 +47,50 @@
         "path": "./snippets/likha.json"
       }
     ],
+    "debuggers": [
+      {
+        "type": "likha",
+        "label": "Likha Debug",
+        "languages": [
+          "likha"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Absolute path to the Likha (.src) file to debug.",
+                "default": "${file}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Automatically pause on the first executable statement.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "likha",
+            "request": "launch",
+            "name": "Debug Current Likha File",
+            "program": "${file}",
+            "stopOnEntry": false
+          }
+        ]
+      }
+    ],
     "configuration": {
       "title": "Likha",
       "properties": {
         "likha.executablePath": {
           "type": "string",
           "default": "likha",
-          "description": "Path to the 'likha' CLI executable used to launch the Likha Language Server ('likha lsp')."
+          "description": "Path to the 'likha' CLI executable used for the Likha Language Server ('likha lsp') and Debug Adapter ('likha dap')."
         }
       }
     }

@@ -8,8 +8,8 @@ use std::{env, fs, process};
 
 use likha::target::{EmitKind, Target};
 use likha::{
-    ast, bytecode, compiler, diagnostic, interpreter, lexer, llvm_ir, loader, lsp, native, parser,
-    project, repl, sema, token, vm,
+    ast, bytecode, compiler, dap, diagnostic, formatter, interpreter, lexer, llvm_ir, loader, lsp,
+    native, parser, project, repl, sema, token, vm,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -655,6 +655,151 @@ fn resolve_manifest_entry_or_exit(cmd: &str) -> String {
     }
 }
 
+fn collect_src_files(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    if path.is_file() {
+        if path.extension().and_then(|e| e.to_str()) == Some("src") {
+            out.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+    if !path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Path '{}' does not exist.", path.display()),
+        ));
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(path)?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+    for entry in entries {
+        let name = entry
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if entry.is_dir() {
+            if matches!(name, "target" | ".git" | "node_modules" | "dist")
+                || name.starts_with('.')
+            {
+                continue;
+            }
+            collect_src_files(&entry, out)?;
+        } else if entry.extension().and_then(|e| e.to_str()) == Some("src") {
+            out.push(entry);
+        }
+    }
+    Ok(())
+}
+
+fn fmt_command(args: &[&str]) {
+    let mut check_only = false;
+    let mut targets: Vec<&str> = Vec::new();
+
+    for &arg in args {
+        match arg {
+            "--check" => check_only = true,
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option '{}' for 'likha fmt'.", other);
+                eprintln!("Usage: likha fmt [--check] [file.src|dir ...]");
+                process::exit(1);
+            }
+            path => targets.push(path),
+        }
+    }
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    if targets.is_empty() {
+        // Auto-discover files from likha.toml project or current directory
+        if let Ok(Some(manifest)) = project::ProjectManifest::load_from_dir(Path::new(".")) {
+            let entry_path = PathBuf::from(&manifest.entry);
+            if entry_path.is_file() {
+                files.push(entry_path);
+            }
+            for dir_name in ["src", "config"] {
+                let dir = Path::new(dir_name);
+                if dir.is_dir() {
+                    let _ = collect_src_files(dir, &mut files);
+                }
+            }
+        } else if let Err(err) = collect_src_files(Path::new("."), &mut files) {
+            eprintln!("Could not scan current directory: {}", err);
+            process::exit(1);
+        }
+    } else {
+        for target in targets {
+            let path = Path::new(target);
+            if path.is_file() {
+                files.push(path.to_path_buf());
+            } else if let Err(err) = collect_src_files(path, &mut files) {
+                eprintln!("Could not scan '{}': {}", target, err);
+                process::exit(1);
+            }
+        }
+    }
+
+    // Deduplicate while keeping sorted deterministic order
+    files.sort();
+    files.dedup();
+
+    if files.is_empty() {
+        println!("No .src files found to format.");
+        return;
+    }
+
+    let mut changed = 0usize;
+    let mut had_errors = false;
+
+    for file in &files {
+        let source = match fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Could not read '{}': {}", file.display(), err);
+                had_errors = true;
+                continue;
+            }
+        };
+        let formatted = match formatter::format_source(&source) {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("Format error in '{}': {}", file.display(), err);
+                had_errors = true;
+                continue;
+            }
+        };
+        if formatted != source {
+            changed += 1;
+            if check_only {
+                println!("Needs formatting: {}", file.display());
+            } else if let Err(err) = fs::write(file, &formatted) {
+                eprintln!("Could not write '{}': {}", file.display(), err);
+                had_errors = true;
+            } else {
+                println!("Formatted {}", file.display());
+            }
+        }
+    }
+
+    if had_errors {
+        process::exit(1);
+    }
+    if check_only {
+        if changed > 0 {
+            eprintln!(
+                "{} of {} file(s) need formatting. Run 'likha fmt' to format them.",
+                changed,
+                files.len()
+            );
+            process::exit(1);
+        } else {
+            println!("All {} file(s) are properly formatted.", files.len());
+        }
+    } else if changed == 0 {
+        println!("All {} file(s) already formatted.", files.len());
+    } else {
+        println!("Formatted {} of {} file(s).", changed, files.len());
+    }
+}
+
 fn print_usage() {
     println!("Likha v{} — Write once. Build anywhere.", VERSION);
     println!("Usage:");
@@ -665,6 +810,7 @@ fn print_usage() {
     println!("  likha run --vm [--release] [file.src]           Compile and execute on the Likha VM (uses likha.toml if omitted)");
     println!("  likha <file.src|file.lbc>                       Execute a file (shorthand)");
     println!("  likha check [file.src]                          Validate syntax and semantics (uses likha.toml if omitted)");
+    println!("  likha fmt [--check] [file.src|dir]              Format Likha source files consistently");
     println!("  likha build [file.src] [options]                Compile source or project (uses likha.toml if omitted)");
     println!("      --emit <lbc|exe|ll|llvm-exe>                Output format (default: lbc)");
     println!("      --target <triple>                           Target triple (see 'likha target list')");
@@ -672,6 +818,7 @@ fn print_usage() {
     println!("      -o <path>                                   Output file path");
     println!("  likha disasm <file.lbc|file.src>                Disassemble bytecode instructions");
     println!("  likha lsp                                       Start the Likha Language Server (LSP over stdio)");
+    println!("  likha dap                                       Start the Likha Debug Adapter (DAP over stdio)");
     println!("  likha target list                               List compilation targets");
     println!("  likha clean                                     Remove generated .lbc/.ll artifacts");
     println!("  likha tokens <file.src>                         Print lexer tokens for a file");
@@ -727,6 +874,9 @@ fn main() {
         ["check", path] => {
             check_file(path);
         }
+        ["fmt", rest @ ..] => {
+            fmt_command(rest);
+        }
         ["build", rest @ ..] => {
             build_command(rest);
         }
@@ -744,6 +894,12 @@ fn main() {
                 process::exit(1);
             }
         },
+        ["dap"] => {
+            if let Err(error) = dap::run_stdio_dap() {
+                eprintln!("DAP I/O error: {}", error);
+                process::exit(1);
+            }
+        }
         ["target", "list"] => {
             print_targets();
         }

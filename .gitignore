@@ -3,10 +3,12 @@
 **/*.rs.bk
 *.pdb
 
-# Likha compiled artifacts
+# Likha compiled artifacts & packaged extensions
 *.lbc
 *.ll
 *.exe
+*.vsix
+/dist/
 
 # Local demo runtime data
 examples/web_todo/todos.json

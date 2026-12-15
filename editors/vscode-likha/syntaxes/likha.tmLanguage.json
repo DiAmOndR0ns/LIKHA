@@ -6,10 +6,12 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#declarations" },
+    { "include": "#imports" },
     { "include": "#keywords" },
     { "include": "#constants" },
     { "include": "#builtins" },
     { "include": "#numbers" },
+    { "include": "#member-access" },
     { "include": "#function-calls" },
     { "include": "#operators" }
   ],
@@ -85,6 +87,19 @@
         }
       ]
     },
+    "imports": {
+      "patterns": [
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.likha" },
+            "2": { "name": "support.module.likha" },
+            "3": { "name": "keyword.control.import.likha" },
+            "4": { "name": "entity.name.namespace.likha" }
+          }
+        }
+      ]
+    },
     "keywords": {
       "patterns": [
         {
@@ -138,6 +153,22 @@
         {
           "name": "constant.numeric.likha",
           "match": "\\b\\d+(?:\\.\\d+)?\\b"
+        }
+      ]
+    },
+    "member-access": {
+      "patterns": [
+        {
+          "match": "\\.([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.method.likha" }
+          }
+        },
+        {
+          "match": "\\.([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "variable.other.property.likha" }
+          }
         }
       ]
     },

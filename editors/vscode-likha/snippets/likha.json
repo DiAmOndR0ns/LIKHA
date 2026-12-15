@@ -1,4 +1,63 @@
 {
+  "Likha Function": {
+    "prefix": "lfn",
+    "body": [
+      "fn ${1:name}(${2:args}):",
+      "    ${0:return null}"
+    ],
+    "description": "Define a Likha function"
+  },
+  "Likha For Loop": {
+    "prefix": "lfor",
+    "body": [
+      "for ${1:item} in ${2:items}:",
+      "    $0"
+    ],
+    "description": "Iterate over a collection with a for-in loop"
+  },
+  "Likha For Range Loop": {
+    "prefix": "lfori",
+    "body": [
+      "for ${1:i} in range(${2:0}, ${3:10}):",
+      "    $0"
+    ],
+    "description": "Numeric range loop"
+  },
+  "Likha While Loop": {
+    "prefix": "lwhile",
+    "body": [
+      "while ${1:condition}:",
+      "    $0"
+    ],
+    "description": "While loop block"
+  },
+  "Likha Try Catch": {
+    "prefix": "ltry",
+    "body": [
+      "try:",
+      "    ${1:# risky code}",
+      "catch ${2:err}:",
+      "    ${0:print(\"Error: \" + str(err))}"
+    ],
+    "description": "Try/catch error handling block"
+  },
+  "Likha Import Module": {
+    "prefix": "limport",
+    "body": [
+      "import \"${1:./module.src}\" as ${2:mod}"
+    ],
+    "description": "Import a local Likha module with alias"
+  },
+  "Likha Main Entrypoint": {
+    "prefix": "lmain",
+    "body": [
+      "fn main():",
+      "    ${0:print(\"Hello from Likha!\")}",
+      "",
+      "main()"
+    ],
+    "description": "Create a main() entrypoint"
+  },
   "Likha HTTP Server": {
     "prefix": "lhttp",
     "body": [

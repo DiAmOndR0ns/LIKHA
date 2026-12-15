@@ -1,27 +1,42 @@
-# Likha Language Extension for VS Code
+# Likha Language Extension for VS Code (`v1.5.0`)
 
-Syntax highlighting, live **Language Server Protocol (LSP)** diagnostics, context-aware autocomplete, hover documentation, go-to-definition (including cross-file imports), function signature help, and backend snippets (`lhttp`, `ldb`, `lroute`, `lclass`, `ljwt`) for `.src` files.
+Full IDE support for **Likha (`.src`)** — zero `npm` dependencies, powered directly by `likha lsp` and `likha dap`.
 
-## Prerequisites
-Install the `likha` CLI (`v1.4.0+`) so `likha lsp` is on your `PATH` (or configure `"likha.executablePath"` in VS Code Settings).
+## Features
 
-## Quick Local Install (Windows — zero `npm install` needed!)
+- **Syntax Highlighting** — keywords, classes, methods, property access, imports, triple-quoted multiline SQL/strings, and built-in modules (`database`, `http`, `crypto`).
+- **Real-Time Diagnostics (LSP)** — live lexer, parser, and semantic errors as you type, including **"Did you mean `...`?"** typo hints.
+- **Code Formatting (`Shift+Alt+F`)** — consistent 4-space indentation and canonical spacing via `textDocument/formatting` (same engine as `likha fmt`).
+- **Context-Aware Autocomplete** — keywords, built-ins, local/global variables, functions, classes, and dot-completion for `database.`, `http.`, `crypto.`, `db.`, `app.`, instances, and imported modules.
+- **Hover Docs, Go-to-Definition (`F12`), & Signature Help** — jump straight to declarations and imported modules.
+- **Interactive Debugging (`F5`, DAP)** — set breakpoints in `.src` files, step over/in/out, inspect call stack, local & global variables, and evaluate watch expressions via `likha dap`.
+- **Snippets** — `lfn`, `lfor`, `lfori`, `lwhile`, `ltry`, `limport`, `lmain`, `lclass`, `lhttp`, `ldb`, `lroute`, `ljwt`.
 
-**Command Prompt (CMD):**
-```bat
+## Install via VSIX (Recommended)
+
+From the Likha repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-vsix.ps1
+code --install-extension dist\likha-lang-1.5.0.vsix
+```
+
+Or copy directly into VS Code's extensions folder:
+
+```cmd
 xcopy /E /I /Y editors\vscode-likha "%USERPROFILE%\.vscode\extensions\likha-lang"
 ```
 
-**PowerShell:**
-```powershell
-Copy-Item -Path editors\vscode-likha -Destination "$env:USERPROFILE\.vscode\extensions\likha-lang" -Recurse -Force
-```
+Then reload VS Code (`Ctrl+Shift+P` -> `Developer: Reload Window`).
 
-Then reload VS Code (`Ctrl+Shift+P` → **Developer: Reload Window**).
+## Configuration
 
-## Quick Local Install (macOS / Linux)
+| Setting | Default | Description |
+|---|---|---|
+| `likha.executablePath` | `"likha"` | Path to the `likha` executable used for `likha lsp` and `likha dap`. |
 
-```sh
-mkdir -p ~/.vscode/extensions/likha-lang
-cp -r editors/vscode-likha/* ~/.vscode/extensions/likha-lang/
+## Automated Extension Tests
+
+```cmd
+node editors\vscode-likha\test\extension.test.js
 ```

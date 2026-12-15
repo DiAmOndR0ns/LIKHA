@@ -1,4 +1,4 @@
-// Zero-dependency VS Code LSP client for Likha (`likha lsp` over JSON-RPC 2.0 stdio).
+// Zero-dependency VS Code LSP + DAP client for Likha (`likha lsp` and `likha dap`).
 const vscode = require("vscode");
 const { spawn } = require("child_process");
 
@@ -20,6 +20,12 @@ class LikhaLspClient {
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
     });
+
+    if (this.proc.stdin) {
+      this.proc.stdin.on("error", () => {
+        // Ignore EPIPE when the LSP child process exits during shutdown.
+      });
+    }
 
     this.proc.on("error", (err) => {
       this.output.appendLine(`Failed to start Likha LSP: ${err.message}`);
@@ -175,6 +181,44 @@ async function activate(context) {
   const cfg = vscode.workspace.getConfiguration("likha");
   const exePath = cfg.get("executablePath", "likha") || "likha";
 
+  // Register Debug Adapter Protocol (DAP) support (`likha dap`) for F5 debugging.
+  if (vscode.debug && typeof vscode.debug.registerDebugAdapterDescriptorFactory === "function") {
+    context.subscriptions.push(
+      vscode.debug.registerDebugAdapterDescriptorFactory("likha", {
+        createDebugAdapterDescriptor() {
+          const currentExe =
+            vscode.workspace.getConfiguration("likha").get("executablePath", "likha") || "likha";
+          return new vscode.DebugAdapterExecutable(currentExe, ["dap"]);
+        },
+      })
+    );
+  }
+
+  if (vscode.debug && typeof vscode.debug.registerDebugConfigurationProvider === "function") {
+    context.subscriptions.push(
+      vscode.debug.registerDebugConfigurationProvider("likha", {
+        resolveDebugConfiguration(_folder, config) {
+          if (!config.type && !config.request && !config.name) {
+            const editor = vscode.window.activeTextEditor;
+            if (editor && editor.document.languageId === "likha") {
+              config.type = "likha";
+              config.name = "Debug Current Likha File";
+              config.request = "launch";
+              config.program = "${file}";
+              config.stopOnEntry = false;
+            }
+          }
+          if (!config.program) {
+            return vscode.window
+              .showInformationMessage("Cannot find a Likha (.src) program to debug.")
+              .then(() => undefined);
+          }
+          return config;
+        },
+      })
+    );
+  }
+
   client = new LikhaLspClient(exePath, output, diagnostics);
   try {
     await client.start();
@@ -301,7 +345,25 @@ async function activate(context) {
       },
       "(",
       ","
-    )
+    ),
+    vscode.languages.registerDocumentFormattingEditProvider(selector, {
+      async provideDocumentFormattingEdits(document, options) {
+        if (!client.ready) return [];
+        const res = await client.sendRequest("textDocument/formatting", {
+          textDocument: { uri: document.uri.toString() },
+          options: {
+            tabSize: options ? options.tabSize : 4,
+            insertSpaces: options ? options.insertSpaces : true,
+          },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((edit) => {
+          const start = new vscode.Position(edit.range.start.line, edit.range.start.character);
+          const end = new vscode.Position(edit.range.end.line, edit.range.end.character);
+          return vscode.TextEdit.replace(new vscode.Range(start, end), edit.newText);
+        });
+      },
+    })
   );
 }
 
@@ -312,4 +374,4 @@ async function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, LikhaLspClient, mapCompletionKind };

@@ -73,6 +73,53 @@ impl Environment {
     pub fn contains_local(&self, name: &str) -> bool {
         self.values.contains_key(name)
     }
+
+    /// Collects visible user-defined local bindings (excluding internal `$`-prefixed names
+    /// and built-in functions) for debugger inspection.
+    pub fn collect_local_bindings(&self) -> Vec<(String, Value)> {
+        let mut seen = HashMap::new();
+        if self.parent.is_none() {
+            for (name, val) in &self.values {
+                if !name.starts_with('$') && !matches!(val, Value::Builtin(_)) {
+                    seen.insert(name.clone(), val.clone());
+                }
+            }
+        } else {
+            self.collect_non_global_into(&mut seen);
+        }
+        let mut items: Vec<(String, Value)> = seen.into_iter().collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items
+    }
+
+    fn collect_non_global_into(&self, out: &mut HashMap<String, Value>) {
+        if self.parent.is_none() {
+            return;
+        }
+        for (name, val) in &self.values {
+            if !name.starts_with('$') && !matches!(val, Value::Builtin(_)) {
+                out.entry(name.clone()).or_insert_with(|| val.clone());
+            }
+        }
+        if let Some(parent) = &self.parent {
+            parent.borrow().collect_non_global_into(out);
+        }
+    }
+
+    /// Collects user-defined global bindings from the root scope (excluding built-in functions).
+    pub fn collect_global_bindings(&self) -> Vec<(String, Value)> {
+        if let Some(parent) = &self.parent {
+            return parent.borrow().collect_global_bindings();
+        }
+        let mut items: Vec<(String, Value)> = self
+            .values
+            .iter()
+            .filter(|(name, val)| !name.starts_with('$') && !matches!(val, Value::Builtin(_)))
+            .map(|(name, val)| (name.clone(), val.clone()))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items
+    }
 }
 
 #[cfg(test)]

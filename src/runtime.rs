@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::crypto;
 use crate::database::DatabaseHandle;
+use crate::diagnostic::suggest_similar;
 use crate::http::{self, HttpServerHandle};
 use crate::interpreter::RuntimeError;
 use crate::json;
@@ -330,19 +331,33 @@ pub fn get_property(
                     name.to_string(),
                 ));
             }
+            let mut candidates: Vec<String> = inst.fields.borrow().keys().cloned().collect();
+            let mut cur_cls = Some(Rc::clone(&inst.class));
+            while let Some(cls) = cur_cls {
+                candidates.extend(cls.methods.keys().cloned());
+                cur_cls = cls.superclass.clone();
+            }
+            let hint = suggest_similar(name, candidates.iter().map(String::as_str))
+                .map(|s| format!(" Did you mean '{}'?", s))
+                .unwrap_or_default();
             Err(RuntimeError {
                 message: format!(
-                    "Instance of '{}' has no property '{}'.",
-                    inst.class.name, name
+                    "Instance of '{}' has no property '{}'.{}",
+                    inst.class.name, name, hint
                 ),
                 line,
                 column,
             })
         }
-        Value::Module(module) => module.exports.get(name).cloned().ok_or_else(|| RuntimeError {
-            message: format!("Module '{}' has no member '{}'.", module.name, name),
-            line,
-            column,
+        Value::Module(module) => module.exports.get(name).cloned().ok_or_else(|| {
+            let hint = suggest_similar(name, module.exports.keys().map(String::as_str))
+                .map(|s| format!(" Did you mean '{}'?", s))
+                .unwrap_or_default();
+            RuntimeError {
+                message: format!("Module '{}' has no member '{}'.{}", module.name, name, hint),
+                line,
+                column,
+            }
         }),
         Value::Database(db) => match name {
             "path" => Ok(Value::String(db.path.clone())),
@@ -396,11 +411,31 @@ pub fn get_property(
                 Builtin::DbMigrate,
                 "db.migrate",
             )),
-            _ => Err(RuntimeError {
-                message: format!("Database connection has no property '{}'.", name),
-                line,
-                column,
-            }),
+            _ => {
+                let hint = suggest_similar(
+                    name,
+                    [
+                        "path",
+                        "execute",
+                        "query",
+                        "query_one",
+                        "migrate",
+                        "begin",
+                        "commit",
+                        "rollback",
+                        "close",
+                        "is_open",
+                        "last_insert_id",
+                    ],
+                )
+                .map(|s| format!(" Did you mean '{}'?", s))
+                .unwrap_or_default();
+                Err(RuntimeError {
+                    message: format!("Database connection has no property '{}'.{}", name, hint),
+                    line,
+                    column,
+                })
+            }
         },
         Value::HttpServer(server) => match name {
             "get" => Ok(Value::new_native_bound_method(
@@ -463,11 +498,32 @@ pub fn get_property(
                 Builtin::HttpServerStart,
                 "server.start",
             )),
-            _ => Err(RuntimeError {
-                message: format!("HttpServer has no property '{}'.", name),
-                line,
-                column,
-            }),
+            _ => {
+                let hint = suggest_similar(
+                    name,
+                    [
+                        "get",
+                        "post",
+                        "put",
+                        "patch",
+                        "delete",
+                        "route",
+                        "use",
+                        "after",
+                        "not_found",
+                        "enable_cors",
+                        "routes",
+                        "start",
+                    ],
+                )
+                .map(|s| format!(" Did you mean '{}'?", s))
+                .unwrap_or_default();
+                Err(RuntimeError {
+                    message: format!("HttpServer has no property '{}'.{}", name, hint),
+                    line,
+                    column,
+                })
+            }
         },
         other => Err(RuntimeError {
             message: format!(

@@ -35,13 +35,32 @@ enum Flow {
     Return(Value, usize, usize),
     Break(usize, usize),
     Continue(usize, usize),
+    DebugStop,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugAction {
+    Continue,
+    Stop,
+}
+
+#[derive(Debug, Clone)]
+pub struct DebugFrame {
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+    pub env: EnvRef,
+}
+
+pub type DebugHook = Box<dyn FnMut(&[DebugFrame]) -> DebugAction>;
 
 pub struct Interpreter<W: Write = io::Stdout> {
     env: EnvRef,
     output: W,
     input: Box<dyn BufRead>,
     call_depth: usize,
+    debug_hook: Option<DebugHook>,
+    debug_frames: Vec<DebugFrame>,
 }
 
 impl Interpreter<io::Stdout> {
@@ -69,6 +88,49 @@ impl<W: Write> Interpreter<W> {
             output,
             input,
             call_depth: 0,
+            debug_hook: None,
+            debug_frames: Vec::new(),
+        }
+    }
+
+    pub fn set_debug_hook(&mut self, hook: Option<DebugHook>) {
+        self.debug_hook = hook;
+        self.debug_frames.clear();
+    }
+
+    /// Evaluates a single Likha expression string inside an existing scope (used by DAP watch/hover).
+    pub fn eval_expr_in_env(expr_src: &str, env: &EnvRef) -> Result<Value, String> {
+        let tokens = crate::lexer::Lexer::new(expr_src)
+            .scan_tokens()
+            .map_err(|errs| {
+                errs.into_iter()
+                    .map(|e| e.message)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })?;
+        let program = crate::parser::Parser::new(tokens)
+            .parse()
+            .map_err(|errs| {
+                errs.into_iter()
+                    .map(|e| e.message)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })?;
+        let Some(stmt) = program.statements.first() else {
+            return Ok(Value::Null);
+        };
+        let mut scratch = Interpreter {
+            env: Rc::clone(env),
+            output: Vec::<u8>::new(),
+            input: Box::new(io::Cursor::new(Vec::<u8>::new())),
+            call_depth: 0,
+            debug_hook: None,
+            debug_frames: Vec::new(),
+        };
+        match scratch.eval_stmt_value(stmt) {
+            Ok(Some(val)) => Ok(val),
+            Ok(None) => Ok(Value::Null),
+            Err(err) => Err(err.message),
         }
     }
 
@@ -84,11 +146,36 @@ impl<W: Write> Interpreter<W> {
         self.env = Environment::new_global();
         register_builtins(&self.env);
         self.call_depth = 0;
+        self.debug_frames.clear();
     }
 
     pub fn execute(&mut self, program: &Program) -> Result<(), RuntimeError> {
         for stmt in &program.statements {
-            self.eval_stmt(stmt)?;
+            match self.eval_stmt_flow(stmt)? {
+                Flow::None(_) => {}
+                Flow::DebugStop => break,
+                Flow::Return(_, line, column) => {
+                    return Err(RuntimeError {
+                        message: "'return' can only be used inside a function.".to_string(),
+                        line,
+                        column,
+                    })
+                }
+                Flow::Break(line, column) => {
+                    return Err(RuntimeError {
+                        message: "'break' can only be used inside a loop.".to_string(),
+                        line,
+                        column,
+                    })
+                }
+                Flow::Continue(line, column) => {
+                    return Err(RuntimeError {
+                        message: "'continue' can only be used inside a loop.".to_string(),
+                        line,
+                        column,
+                    })
+                }
+            }
         }
         Ok(())
     }
@@ -101,6 +188,7 @@ impl<W: Write> Interpreter<W> {
     pub fn eval_stmt_value(&mut self, stmt: &Stmt) -> Result<Option<Value>, RuntimeError> {
         match self.eval_stmt_flow(stmt)? {
             Flow::None(val) => Ok(val),
+            Flow::DebugStop => Ok(None),
             Flow::Return(_, line, column) => Err(RuntimeError {
                 message: "'return' can only be used inside a function.".to_string(),
                 line,
@@ -120,6 +208,27 @@ impl<W: Write> Interpreter<W> {
     }
 
     fn eval_stmt_flow(&mut self, stmt: &Stmt) -> Result<Flow, RuntimeError> {
+        if self.debug_hook.is_some() && stmt.line > 0 {
+            if self.debug_frames.is_empty() {
+                self.debug_frames.push(DebugFrame {
+                    name: "<main>".to_string(),
+                    line: stmt.line,
+                    column: stmt.column,
+                    env: Rc::clone(&self.env),
+                });
+            } else if let Some(top) = self.debug_frames.last_mut() {
+                top.line = stmt.line;
+                top.column = stmt.column;
+                top.env = Rc::clone(&self.env);
+            }
+            if let Some(mut hook) = self.debug_hook.take() {
+                let action = hook(&self.debug_frames);
+                self.debug_hook = Some(hook);
+                if action == DebugAction::Stop {
+                    return Ok(Flow::DebugStop);
+                }
+            }
+        }
         match &stmt.kind {
             StmtKind::Let { name, value } => {
                 let evaluated = self.eval_expr(value)?;
@@ -203,6 +312,7 @@ impl<W: Write> Interpreter<W> {
                     match self.execute_block(body, loop_env)? {
                         Flow::None(_) | Flow::Continue(_, _) => {}
                         Flow::Break(_, _) => break,
+                        Flow::DebugStop => return Ok(Flow::DebugStop),
                         ret @ Flow::Return(_, _, _) => return Ok(ret),
                     }
                 }
@@ -481,6 +591,7 @@ impl<W: Write> Interpreter<W> {
             match self.execute_block(body, loop_env)? {
                 Flow::None(_) | Flow::Continue(_, _) => {}
                 Flow::Break(_, _) => break,
+                Flow::DebugStop => return Ok(Flow::DebugStop),
                 ret @ Flow::Return(_, _, _) => return Ok(ret),
             }
         }
@@ -511,6 +622,7 @@ impl<W: Write> Interpreter<W> {
             match self.execute_block(body, loop_env)? {
                 Flow::None(_) | Flow::Continue(_, _) => {}
                 Flow::Break(_, _) => break,
+                Flow::DebugStop => return Ok(Flow::DebugStop),
                 ret @ Flow::Return(_, _, _) => return Ok(ret),
             }
         }
@@ -871,12 +983,34 @@ impl<W: Write> Interpreter<W> {
         }
 
         self.call_depth += 1;
+        let pushed_debug_frame = if self.debug_hook.is_some() {
+            if self.debug_frames.is_empty() {
+                self.debug_frames.push(DebugFrame {
+                    name: "<main>".to_string(),
+                    line,
+                    column,
+                    env: Rc::clone(&self.env),
+                });
+            }
+            self.debug_frames.push(DebugFrame {
+                name: func.name.clone(),
+                line,
+                column,
+                env: Rc::clone(&call_env),
+            });
+            true
+        } else {
+            false
+        };
         let flow = self.execute_block(&func.body, call_env);
+        if pushed_debug_frame {
+            self.debug_frames.pop();
+        }
         self.call_depth -= 1;
 
         match flow? {
             Flow::Return(val, _, _) => Ok(val),
-            Flow::None(_) => Ok(Value::Null),
+            Flow::None(_) | Flow::DebugStop => Ok(Value::Null),
             Flow::Break(line, column) => Err(RuntimeError {
                 message: "'break' can only be used inside a loop.".to_string(),
                 line,

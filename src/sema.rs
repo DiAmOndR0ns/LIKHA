@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::diagnostic::suggest_similar;
 use crate::value::Builtin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,10 +135,11 @@ impl SemanticAnalyzer {
                 if let Some(binding) = self.lookup_mut(name) {
                     binding.arity = new_arity;
                 } else {
+                    let hint = self.did_you_mean(name);
                     self.error(
                         stmt.line,
                         stmt.column,
-                        format!("Cannot assign to undefined variable '{}'.", name),
+                        format!("Cannot assign to undefined variable '{}'.{}", name, hint),
                     );
                 }
             }
@@ -146,10 +148,11 @@ impl SemanticAnalyzer {
                 if let Some(binding) = self.lookup_mut(name) {
                     binding.arity = Arity::Unknown;
                 } else {
+                    let hint = self.did_you_mean(name);
                     self.error(
                         stmt.line,
                         stmt.column,
-                        format!("Cannot assign to undefined variable '{}'.", name),
+                        format!("Cannot assign to undefined variable '{}'.{}", name, hint),
                     );
                 }
             }
@@ -389,10 +392,11 @@ impl SemanticAnalyzer {
             ExprKind::Literal(_) => {}
             ExprKind::Identifier(name) => {
                 if self.lookup(name).is_none() {
+                    let hint = self.did_you_mean(name);
                     self.error(
                         expr.line,
                         expr.column,
-                        format!("Undefined variable '{}'.", name),
+                        format!("Undefined variable '{}'.{}", name, hint),
                     );
                 }
             }
@@ -569,6 +573,17 @@ impl SemanticAnalyzer {
             line,
             column,
         });
+    }
+
+    fn did_you_mean(&self, name: &str) -> String {
+        let candidates = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.keys().map(String::as_str));
+        match suggest_similar(name, candidates) {
+            Some(s) => format!(" Did you mean '{}'?", s),
+            None => String::new(),
+        }
     }
 }
 

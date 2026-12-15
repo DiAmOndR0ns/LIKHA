@@ -1,7 +1,7 @@
 # LIKHA — Compiler Architecture and Cross-Platform Development Blueprint
 
 **Project:** Likha Programming Language  
-**Current Version:** v1.4.0  
+**Current Version:** v1.5.0  
 **Implementation Language:** Rust  
 **Language Type:** Dynamically typed, general-purpose programming language  
 **Execution Model:** Tree-walk interpreter (`src/interpreter.rs`), Stack Bytecode VM (`src/vm.rs`), Standalone Native Executables (`src/native.rs`), & LLVM IR Backend (`src/llvm_ir.rs`)  
@@ -95,6 +95,7 @@ likha/
 | `likha run [file.src\|file.lbc]` | Execute `.src` (interpreter), `.lbc` (VM), or project entry from `likha.toml` | Implemented |
 | `likha run --vm <file.src>` | Compile and execute `.src` directly on the VM | Implemented |
 | `likha check <file.src>` | Run lex, parse, and semantic checks without executing | Implemented |
+| `likha fmt [--check] [path]` | Format Likha `.src` files consistently (or verify formatting in CI) | Implemented |
 | `likha tokens <file.src>` | Print lexer token stream | Implemented |
 | `likha ast <file.src>` | Print parsed AST | Implemented |
 | `likha repl` (or `likha`) | Start interactive REPL | Implemented |
@@ -102,6 +103,7 @@ likha/
 | `likha build <file.src>` | Compile to `.lbc`, standalone native exe (`--emit exe`), or LLVM IR (`--emit ll`/`llvm-exe`) | Implemented |
 | `likha disasm <file.lbc>` | Disassemble `.lbc` (or `.src`) bytecode instructions | Implemented |
 | `likha lsp` / `likha-lsp` | Start the Likha Language Server Protocol (LSP) server over stdio | Implemented |
+| `likha dap` | Start the Likha Debug Adapter Protocol (DAP) debugger over stdio | Implemented |
 | `likha target list` | List available and cross-platform compilation targets | Implemented |
 | `likha clean` | Remove generated `.lbc` and `.ll` build artifacts | Implemented |
 
@@ -129,3 +131,4 @@ likha/
 | v1.3.0 (Phase 6A) | Production Backend Core: HTTP middleware (`app.use`, `app.after`), pure-Rust `import crypto` (SHA-256, HMAC-SHA256, PBKDF2 password hashing, HS256 JWT), transactional SQLite migrations (`db.migrate`), & built-in HTTP/1.1 client (`http.get`/`post`/`request`) | Done |
 | v1.3.0 (Phase 6B) | SDK Distribution & Ecosystem: Windows/Unix one-line installers (`scripts/install.ps1`, `scripts/install.sh`), VS Code `.src` syntax & snippets extension (`editors/vscode-likha/`), & multi-stage `Dockerfile` cloud deployment templates (also scaffolded by `likha init`) | Done |
 | v1.4.0 (Milestone 1) | Language Server Protocol (LSP): zero-dependency Rust LSP 3.17 server (`src/lsp/`, `likha lsp` + standalone `likha-lsp` binary) providing real-time diagnostics, context-aware autocomplete, hover docs, cross-file go-to-definition, & signature help, integrated directly into `editors/vscode-likha/` | Done |
+| v1.5.0 (Milestone 2) | Developer Experience & Tooling: source code formatter (`src/formatter.rs`, `likha fmt [--check]`, LSP `textDocument/formatting`), "Did you mean?" Levenshtein diagnostics (`diagnostic.rs`, `sema.rs`, `runtime.rs`), Debug Adapter Protocol foundation (`src/dap.rs`, `likha dap`, VS Code F5 debugging), richer VS Code snippets & syntax highlighting, automated Node.js extension tests, & zero-npm VSIX packager (`scripts/package-vsix.ps1`) | Done |

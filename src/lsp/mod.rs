@@ -4,6 +4,7 @@ pub mod docs;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 
+use crate::formatter;
 use crate::json;
 use crate::lsp::analysis::{
     call_context_at_position, dot_receiver_at_position, word_at_position, DocumentAnalysis,
@@ -146,6 +147,12 @@ impl LspServer {
                 }
                 "textDocument/signatureHelp" => {
                     let result = self.handle_signature_help(&params);
+                    if let Some(req_id) = id {
+                        write_lsp_response(&mut writer, req_id, result)?;
+                    }
+                }
+                "textDocument/formatting" => {
+                    let result = self.handle_formatting(&params);
                     if let Some(req_id) = id {
                         write_lsp_response(&mut writer, req_id, result)?;
                     }
@@ -430,6 +437,48 @@ impl LspServer {
 
         Value::Null
     }
+
+    fn handle_formatting(&self, params: &Value) -> Value {
+        let Some(td) = dict_get(params, "textDocument") else {
+            return Value::new_list(Vec::new());
+        };
+        let Some(uri) = dict_get_string(&td, "uri") else {
+            return Value::new_list(Vec::new());
+        };
+        let Some(doc) = self.documents.get(&uri) else {
+            return Value::new_list(Vec::new());
+        };
+        let Ok(formatted) = formatter::format_source(&doc.text) else {
+            return Value::new_list(Vec::new());
+        };
+        if formatted == doc.text {
+            return Value::new_list(Vec::new());
+        }
+        let line_count = doc.text.lines().count();
+        let edit = Value::new_dict(vec![
+            (
+                "range".to_string(),
+                Value::new_dict(vec![
+                    (
+                        "start".to_string(),
+                        Value::new_dict(vec![
+                            ("line".to_string(), Value::Number(0.0)),
+                            ("character".to_string(), Value::Number(0.0)),
+                        ]),
+                    ),
+                    (
+                        "end".to_string(),
+                        Value::new_dict(vec![
+                            ("line".to_string(), Value::Number((line_count + 1) as f64)),
+                            ("character".to_string(), Value::Number(0.0)),
+                        ]),
+                    ),
+                ]),
+            ),
+            ("newText".to_string(), Value::String(formatted)),
+        ]);
+        Value::new_list(vec![edit])
+    }
 }
 
 impl Default for LspServer {
@@ -540,6 +589,7 @@ fn build_initialize_result() -> Value {
                 ),
                 ("hoverProvider".to_string(), Value::Bool(true)),
                 ("definitionProvider".to_string(), Value::Bool(true)),
+                ("documentFormattingProvider".to_string(), Value::Bool(true)),
                 (
                     "signatureHelpProvider".to_string(),
                     Value::new_dict(vec![(

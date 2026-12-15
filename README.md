@@ -18,6 +18,14 @@ cargo test
 # Validate a .src file without executing it (lex + parse + semantic analysis)
 cargo run -- check examples/v03_demo.src
 
+# Format Likha source files (or verify formatting with --check)
+cargo run -- fmt --check examples/hello.src
+cargo run -- fmt examples/hello.src
+
+# Start the Language Server (LSP) or Debug Adapter (DAP) over stdio
+cargo run -- lsp
+cargo run -- dap
+
 # Execute a .src file
 cargo run -- run examples/hello.src
 cargo run -- run examples/demo.src
@@ -75,7 +83,9 @@ cargo run -- ast examples/hello.src
 - `:reset` — clear all variables and functions in the current session
 - `:exit` or `:quit` — exit the REPL
 
-## Implemented v1.1.0 Features
+## Implemented v1.5.0 Features
+
+- **Formatter, LSP & DAP Tooling (`formatter.rs`, `lsp/`, `dap.rs`, `editors/vscode-likha/`):** canonical 4-space Likha formatter (`likha fmt [--check]` and VS Code `Shift+Alt+F`), zero-dependency LSP 3.17 server (`likha lsp` / `likha-lsp`) with real-time diagnostics, autocomplete, hover docs, go-to-definition, and signature help, Debug Adapter Protocol (`likha dap`) for VS Code `F5` breakpoints/stepping/stack/variables/watch evaluation, "Did you mean?" typo diagnostics across `sema` and `runtime`, automated extension tests (`node editors/vscode-likha/test/extension.test.js`), and zero-npm `.vsix` packaging (`scripts/package-vsix.ps1`).
 
 - **Lexer (`token.rs`, `lexer.rs`):** keywords (`let`, `fn`, `class`, `super`, `return`, `if`, `elif`, `else`, `while`, `for`, `in`, `break`, `continue`, `try`, `catch`, `import`, `as`, `and`, `or`, `true`, `false`, `null`, `print`), identifiers, numbers (`f64`), single/double-quoted strings & triple-quoted multiline strings (`"""..."""`) with escapes, comments (`#`), operators (`+`, `-`, `*`, `/`, `%`, `+=`, `-=`, `*=`, `/=`, `%=`, `.`, comparisons, equality, `!`), multiline `(...)`/`[...]`/`{...}`, Windows CRLF normalization, and Python-style `Indent`/`Dedent` tracking.
 - **Parser, AST & Module Loader (`ast.rs`, `parser.rs`, `loader.rs`):** recursive descent for statements/blocks (`class`, `elif`, `for..in`, `let (a, b) = ...` & `for (k, v) in ...` destructuring, `return`, `break`, `continue`, `try`/`catch`, file `import "..." [as alias]`, and native module `import database [as alias]`), Pratt parsing for expressions (`.` property/method/module access, `super.method`, calls, indexing, lambdas, lists, immutable tuples, dicts), transitive module loading with cached singletons & circular import detection, source spans, and multi-error recovery.

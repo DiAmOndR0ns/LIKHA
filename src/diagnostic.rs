@@ -103,6 +103,61 @@ pub fn format_runtime_error(source: &str, file_name: Option<&str>, error: &Runti
     )
 }
 
+/// Returns the closest matching identifier within a small Levenshtein edit distance
+/// to power "Did you mean '...'?" diagnostic hints.
+pub fn suggest_similar<'a>(
+    target: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    if target.len() < 2 {
+        return None;
+    }
+    let max_dist = if target.len() <= 4 { 1 } else if target.len() <= 8 { 2 } else { 3 };
+    let target_lower = target.to_ascii_lowercase();
+    let mut best: Option<(usize, &str)> = None;
+
+    for cand in candidates {
+        if cand == target || cand.starts_with("__likha_") || cand == "__native_module" {
+            continue;
+        }
+        let dist = levenshtein(&target_lower, &cand.to_ascii_lowercase());
+        if dist <= max_dist {
+            if best.map_or(true, |(best_d, _)| dist < best_d) {
+                best = Some((dist, cand));
+            }
+        }
+    }
+
+    best.map(|(_, s)| s.to_string())
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let m = a_chars.len();
+    let n = b_chars.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for i in 1..=m {
+        curr[0] = i;
+        for j in 1..=n {
+            let cost = if a_chars[i - 1] == b_chars[j - 1] { 0 } else { 1 };
+            curr[j] = (prev[j] + 1)
+                .min(curr[j - 1] + 1)
+                .min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
