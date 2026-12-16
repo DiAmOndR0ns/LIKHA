@@ -1,3 +1,4 @@
 # Phase 1 lexer example; execution will arrive in a later phase.
 let greeting = "Hello, World!"
-print(greeting )
+print(greeting)
+

@@ -1088,7 +1088,7 @@ fn fmt_command(args: &[&str]) {
                 continue;
             }
         };
-        if formatted != source {
+        if formatted != source.replace("\r\n", "\n") {
             changed += 1;
             if check_only {
                 println!("Needs formatting: {}", file.display());
