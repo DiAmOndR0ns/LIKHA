@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/install.sh | sh
 #
 # Optional environment overrides:
-#   LIKHA_VERSION="v1.3.0"
+#   LIKHA_VERSION="v2.0.0"
 #   LIKHA_HOME="$HOME/.likha"
 #   LIKHA_REPO="DiAmOndR0ns/LIKHA"
 
@@ -68,7 +68,12 @@ fi
 mv "$TMP_DIR/likha" "$BIN_DIR/likha"
 chmod +x "$BIN_DIR/likha"
 
-for doc in README.md LANGUAGE_SPEC.md ARCHITECTURE.md; do
+if [ -f "$TMP_DIR/likha-lsp" ]; then
+  mv "$TMP_DIR/likha-lsp" "$BIN_DIR/likha-lsp"
+  chmod +x "$BIN_DIR/likha-lsp"
+fi
+
+for doc in README.md LANGUAGE_SPEC.md ARCHITECTURE.md CHANGELOG.md; do
   if [ -f "$TMP_DIR/$doc" ]; then
     mv "$TMP_DIR/$doc" "$LIKHA_HOME/$doc"
   fi

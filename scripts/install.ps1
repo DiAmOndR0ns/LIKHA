@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/DiAmOndR0ns/LIKHA/main/scripts/install.ps1 | iex
 #
 # Optional environment overrides:
-#   $env:LIKHA_VERSION = "v1.3.0"             # default: latest release
+#   $env:LIKHA_VERSION = "v2.0.0"             # default: latest release
 #   $env:LIKHA_HOME    = "$HOME\.likha"       # default: $HOME\.likha
 #   $env:LIKHA_REPO    = "DiAmOndR0ns/LIKHA"  # default: DiAmOndR0ns/LIKHA
 
@@ -43,7 +43,11 @@ try {
     }
 
     Copy-Item -Path $ExeSource -Destination (Join-Path $BinDir "likha.exe") -Force
-    foreach ($Doc in @("README.md", "LANGUAGE_SPEC.md", "ARCHITECTURE.md")) {
+    $LspSource = Join-Path $TempDir "likha-lsp.exe"
+    if (Test-Path $LspSource) {
+        Copy-Item -Path $LspSource -Destination (Join-Path $BinDir "likha-lsp.exe") -Force
+    }
+    foreach ($Doc in @("README.md", "LANGUAGE_SPEC.md", "ARCHITECTURE.md", "CHANGELOG.md")) {
         $DocSrc = Join-Path $TempDir $Doc
         if (Test-Path $DocSrc) {
             Copy-Item -Path $DocSrc -Destination (Join-Path $LikhaHome $Doc) -Force

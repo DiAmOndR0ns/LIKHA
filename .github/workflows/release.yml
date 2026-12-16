@@ -21,21 +21,25 @@ jobs:
             target: x86_64-pc-windows-msvc
             asset: likha-x86_64-windows-msvc
             bin: likha.exe
+            lsp_bin: likha-lsp.exe
             archive: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: likha-x86_64-linux-gnu
             bin: likha
+            lsp_bin: likha-lsp
             archive: tar.gz
           - os: macos-14
             target: aarch64-apple-darwin
             asset: likha-aarch64-macos
             bin: likha
+            lsp_bin: likha-lsp
             archive: tar.gz
-          - os: macos-13
+          - os: macos-14
             target: x86_64-apple-darwin
             asset: likha-x86_64-macos
             bin: likha
+            lsp_bin: likha-lsp
             archive: tar.gz
 
     steps:
@@ -48,28 +52,45 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Run test suite
+        if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test
 
-      - name: Build release binary
+      - name: Build release binaries
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package Windows archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/${{ matrix.bin }} dist/${{ matrix.bin }}
-          Copy-Item README.md, LANGUAGE_SPEC.md, ARCHITECTURE.md dist/
-          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }}.zip
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/${{ matrix.bin }} stage/${{ matrix.bin }}
+          Copy-Item target/${{ matrix.target }}/release/${{ matrix.lsp_bin }} stage/${{ matrix.lsp_bin }}
+          Copy-Item README.md, LANGUAGE_SPEC.md, ARCHITECTURE.md, CHANGELOG.md stage/
+          Compress-Archive -Path stage/* -DestinationPath ${{ matrix.asset }}.zip
+
+      - name: Package VS Code VSIX extension
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          node editors/vscode-likha/test/extension.test.js
+          pwsh -File scripts/package-vsix.ps1 -OutputDir vsix
+
+      - name: Upload VS Code VSIX artifact
+        if: matrix.archive == 'zip'
+        uses: actions/upload-artifact@v4
+        with:
+          name: likha-vscode-vsix
+          path: vsix/*.vsix
 
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} dist/${{ matrix.bin }}
-          cp README.md LANGUAGE_SPEC.md ARCHITECTURE.md dist/
-          tar -czf ${{ matrix.asset }}.tar.gz -C dist .
+          mkdir -p stage
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} stage/${{ matrix.bin }}
+          cp target/${{ matrix.target }}/release/${{ matrix.lsp_bin }} stage/${{ matrix.lsp_bin }}
+          cp README.md LANGUAGE_SPEC.md ARCHITECTURE.md CHANGELOG.md stage/
+          tar -czf ${{ matrix.asset }}.tar.gz -C stage .
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
