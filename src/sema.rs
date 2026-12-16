@@ -495,20 +495,16 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn check_arity(
-        &mut self,
-        name: &str,
-        expected: Arity,
-        got: usize,
-        line: usize,
-        column: usize,
-    ) {
+    fn check_arity(&mut self, name: &str, expected: Arity, got: usize, line: usize, column: usize) {
         match expected {
             Arity::Exact(n) if got != n => {
                 self.error(
                     line,
                     column,
-                    format!("Function '{}' expects {} argument(s), got {}.", name, n, got),
+                    format!(
+                        "Function '{}' expects {} argument(s), got {}.",
+                        name, n, got
+                    ),
                 );
             }
             Arity::Range(min, max) if got < min || got > max => {
@@ -767,7 +763,9 @@ print(f(x, 2))
         let errs = check("print(missing)\nnope = 5\nlet a = a + 1\n").unwrap_err();
         assert_eq!(errs.len(), 3);
         assert!(errs[0].message.contains("Undefined variable 'missing'"));
-        assert!(errs[1].message.contains("Cannot assign to undefined variable 'nope'"));
+        assert!(errs[1]
+            .message
+            .contains("Cannot assign to undefined variable 'nope'"));
         assert!(errs[2].message.contains("Undefined variable 'a'"));
     }
 
@@ -806,7 +804,9 @@ range(1, 2, 3, 4)
         assert_eq!(errs.len(), 3);
         assert!(errs[0].message.contains("expects 2 argument(s), got 1"));
         assert!(errs[1].message.contains("expects 1 argument(s), got 0"));
-        assert!(errs[2].message.contains("expects 1 to 3 argument(s), got 4"));
+        assert!(errs[2]
+            .message
+            .contains("expects 1 to 3 argument(s), got 4"));
 
         // Dynamic rebinding clears static arity so valid dynamic code still passes.
         let dynamic_ok = "\

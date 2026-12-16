@@ -156,7 +156,10 @@ print("CLEAN_SHUTDOWN")
     // Verify all 16 rows persisted
     let count_resp = send_raw_http(
         &addr,
-        &format!("GET /events HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", addr),
+        &format!(
+            "GET /events HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            addr
+        ),
     );
     assert!(
         count_resp.contains("\"count\":16"),
@@ -274,7 +277,10 @@ app.start("{addr}", 3)
     // 3. CRLF header injection must be stripped from response headers
     let rhdr = send_raw_http(
         &addr,
-        &format!("GET /hdr HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", addr),
+        &format!(
+            "GET /hdr HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            addr
+        ),
     );
     assert!(rhdr.starts_with("HTTP/1.1 200 OK"), "got:\n{}", rhdr);
     assert!(
@@ -406,20 +412,55 @@ db.close()
     let vm_str = String::from_utf8(vm_out).unwrap().replace("\r\n", "\n");
 
     for (engine, out) in [("interpreter", &interp_str), ("vm", &vm_str)] {
-        assert!(out.contains("ENV=super_secret_value"), "{}:\n{}", engine, out);
+        assert!(
+            out.contains("ENV=super_secret_value"),
+            "{}:\n{}",
+            engine,
+            out
+        );
         assert!(out.contains("MISSING_ENV=true"), "{}:\n{}", engine, out);
         assert!(out.contains("CT_EQ=true"), "{}:\n{}", engine, out);
         assert!(out.contains("CT_NE=false"), "{}:\n{}", engine, out);
         assert!(out.contains("EMPTY_SEC=true"), "{}:\n{}", engine, out);
         assert!(out.contains("NBF_REJECTED=true"), "{}:\n{}", engine, out);
-        assert!(out.contains("BAD_EXP_REJECTED=true"), "{}:\n{}", engine, out);
+        assert!(
+            out.contains("BAD_EXP_REJECTED=true"),
+            "{}:\n{}",
+            engine,
+            out
+        );
         assert!(out.contains("DEBUG_SKIPPED=true"), "{}:\n{}", engine, out);
         assert!(out.contains("LOG_OK=true"), "{}:\n{}", engine, out);
-        assert!(out.contains("\"password\":\"[REDACTED]\""), "{}:\n{}", engine, out);
-        assert!(out.contains("\"api_key\":\"[REDACTED]\""), "{}:\n{}", engine, out);
-        assert!(!out.contains("top-secret-password"), "secret leaked in {}:\n{}", engine, out);
-        assert!(!out.contains("sk-live-123"), "api_key leaked in {}:\n{}", engine, out);
-        assert!(out.contains("DUP_MIG_REJECTED=true"), "{}:\n{}", engine, out);
+        assert!(
+            out.contains("\"password\":\"[REDACTED]\""),
+            "{}:\n{}",
+            engine,
+            out
+        );
+        assert!(
+            out.contains("\"api_key\":\"[REDACTED]\""),
+            "{}:\n{}",
+            engine,
+            out
+        );
+        assert!(
+            !out.contains("top-secret-password"),
+            "secret leaked in {}:\n{}",
+            engine,
+            out
+        );
+        assert!(
+            !out.contains("sk-live-123"),
+            "api_key leaked in {}:\n{}",
+            engine,
+            out
+        );
+        assert!(
+            out.contains("DUP_MIG_REJECTED=true"),
+            "{}:\n{}",
+            engine,
+            out
+        );
         assert!(out.contains("ATOMIC_ROLLBACK=true"), "{}:\n{}", engine, out);
     }
 

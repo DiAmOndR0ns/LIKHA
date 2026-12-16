@@ -66,7 +66,11 @@ fn init_check_run_and_build_scaffolded_backend_project() {
         "src/main.src",
         "public/index.html",
     ] {
-        assert!(proj_dir.join(rel).exists(), "missing scaffolded file {}", rel);
+        assert!(
+            proj_dir.join(rel).exists(),
+            "missing scaffolded file {}",
+            rel
+        );
     }
 
     // 2. Run `likha check` with NO file argument (auto-discovers likha.toml)

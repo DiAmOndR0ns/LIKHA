@@ -103,11 +103,17 @@ fn exercise_student_api(addr: &str, child: Child) {
     assert!(r7.contains(r#""name":"Romar""#), "r7: {}", r7);
 
     // 8. GET /students/abc -> 400 invalid ID
-    let r8 = send_http(addr, "GET /students/abc HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r8 = send_http(
+        addr,
+        "GET /students/abc HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r8.starts_with("HTTP/1.1 400 Bad Request"), "r8: {}", r8);
 
     // 9. GET /students/999 -> 404 missing record
-    let r9 = send_http(addr, "GET /students/999 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r9 = send_http(
+        addr,
+        "GET /students/999 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r9.starts_with("HTTP/1.1 404 Not Found"), "r9: {}", r9);
 
     // 10. PUT /students/1 -> update student #1
@@ -134,12 +140,18 @@ fn exercise_student_api(addr: &str, child: Child) {
     assert!(r11.starts_with("HTTP/1.1 404 Not Found"), "r11: {}", r11);
 
     // 12. DELETE /students/2 -> 200 deleted
-    let r12 = send_http(addr, "DELETE /students/2 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r12 = send_http(
+        addr,
+        "DELETE /students/2 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r12.starts_with("HTTP/1.1 200 OK"), "r12: {}", r12);
     assert!(r12.contains(r#"{"deleted":true,"id":2}"#), "r12: {}", r12);
 
     // 13. DELETE /students/2 again -> 404
-    let r13 = send_http(addr, "DELETE /students/2 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r13 = send_http(
+        addr,
+        "DELETE /students/2 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r13.starts_with("HTTP/1.1 404 Not Found"), "r13: {}", r13);
 
     // 14. GET /students -> 1 updated student remaining
@@ -168,7 +180,12 @@ fn student_api_runs_end_to_end_on_interpreter_and_vm() {
         ("interp", vec!["run", "examples/student_api/src/main.src"]),
         (
             "vm",
-            vec!["run", "--vm", "--release", "examples/student_api/src/main.src"],
+            vec![
+                "run",
+                "--vm",
+                "--release",
+                "examples/student_api/src/main.src",
+            ],
         ),
     ] {
         let addr = free_local_addr();

@@ -2,6 +2,15 @@
 
 All notable releases of **Likha** are documented here.
 
+## [2.1.0] — Reliability, Validation & Real-World Testing
+- **Real-World Applications & CLI Ergonomics:** Added `examples/task_manager/` (multi-module CLI with local package dependency `task_validation`, inheritance, closures, collections, JSON persistence, and Markdown export) and `examples/student_manager/` (SQLite CLI with migrations, parameterized CRUD, atomic `bulk-import` transactions with rollback, and JSON export). Added `likha run [--vm] [--release] [file.src] [-- <args>...]` script argument forwarding matching standalone executables.
+- **Interpreter & VM Compatibility:** Harmonized `MAX_CALL_DEPTH = 64` and constructor overflow error formatting across Interpreter and VM; added comprehensive 3-engine differential compatibility suite (`tests/v21_m2_interp_vm_compat_integration.rs`).
+- **Frontend & Runtime Hardening:** Added parser nesting guards (`MAX_EXPR_DEPTH = 64`, `MAX_BLOCK_DEPTH = 64`), error-flood caps, lexer overflow rejection for non-finite numeric literals, accurate multiline-string error lines, transitive import error location wrapping in `loader.rs`, local `{ path = "..." }` dependency fallback for IDE/LSP, and uncatchable cooperative interruption (`set_interrupt_flag`) + execution step limits (`set_max_steps`) on both Interpreter and VM.
+- **Fuzz & Property-Based Testing:** Added dev-only `proptest` suite (`tests/v21_m5_proptest_fuzz_integration.rs`) covering lexer, parser, compiler, bytecode decoding, differential execution, and formatter idempotence, plus standalone `cargo-fuzz` crate (`fuzz/`) with 6 libFuzzer targets.
+- **Performance & Resource Validation:** Expanded benchmark suite to 10 workloads (`examples/benchmarks/`) and upgraded `likha bench` with `--suite`, `min/median/max` timings, `.lbc` bytecode sizes, host/build metadata, and Linux RSS reporting (`docs/PERFORMANCE_REPORT.md`).
+- **Security & Dependency Validation:** Hardened `crypto.rs` (`random_bytes` 256-bit/block entropy seed, PBKDF2 minimum iterations & salt length, strict JWT `alg` & JSON object payload validation, strict base64url decoding) and `http.rs` (HTTP client CRLF injection rejection & 16 MiB / 128-header response caps preventing remote OOM DoS). Documented findings and supply-chain inventory in `docs/SECURITY_ASSESSMENT.md`.
+- **Code Quality, CI & DX Validation:** Declared `rust-version = "1.88"`, added `cargo fmt --check`, strict `cargo clippy -- -D warnings`, and VS Code extension tests to GitHub Actions CI, updated VS Code extension to `v2.1.0`, and published `docs/KNOWN_LIMITATIONS.md` and `docs/INSTALL_VALIDATION.md`.
+
 ## [2.0.0] — Stable Ecosystem Release (Milestone 7)
 - Finalized authoritative `LANGUAGE_SPEC.md` for Likha v2.0.
 - Added complete developer documentation suite: `docs/GETTING_STARTED.md`, `docs/CLI.md`, `docs/STDLIB.md`, `docs/BACKEND_TUTORIAL.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and `RELEASE_PROCESS.md`.

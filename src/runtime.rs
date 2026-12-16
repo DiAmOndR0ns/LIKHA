@@ -4,6 +4,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{BinaryOp, UnaryOp};
@@ -21,6 +22,32 @@ use crate::testing_mod;
 use crate::value::{Builtin, ClassValue, Value};
 
 const MAX_RANGE_LEN: usize = 1_000_000;
+
+/// Shared maximum nested user-call depth enforced identically by both the
+/// Tree-Walk Interpreter and the Stack Bytecode VM (safe even on Windows debug stacks).
+pub const MAX_CALL_DEPTH: usize = 64;
+
+static SCRIPT_ARGS: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+
+/// Sets explicit script arguments returned by Likha's `args()` built-in.
+/// When not set (e.g. standalone native executables), `args()` falls back to `std::env::args().skip(1)`.
+pub fn set_script_args(args: Vec<String>) {
+    let cell = SCRIPT_ARGS.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some(args);
+    }
+}
+
+fn current_script_args() -> Vec<String> {
+    if let Some(custom) = SCRIPT_ARGS
+        .get()
+        .and_then(|cell| cell.lock().ok())
+        .and_then(|guard| guard.clone())
+    {
+        return custom;
+    }
+    std::env::args().skip(1).collect()
+}
 
 pub fn eval_unary(
     op: UnaryOp,
@@ -622,10 +649,7 @@ pub fn set_property(
             column,
         }),
         Value::Database(_) => Err(RuntimeError {
-            message: format!(
-                "Cannot assign property '{}' on Database connection.",
-                name
-            ),
+            message: format!("Cannot assign property '{}' on Database connection.", name),
             line,
             column,
         }),
@@ -764,7 +788,10 @@ pub fn call_builtin<W: Write>(
     match builtin {
         Builtin::Len => {
             if args.len() != 1 {
-                return Err(err(format!("len() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "len() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             match &args[0] {
                 Value::String(s) => Ok(Value::Number(s.chars().count() as f64)),
@@ -779,13 +806,19 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Str => {
             if args.len() != 1 {
-                return Err(err(format!("str() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "str() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             Ok(Value::String(args[0].to_string()))
         }
         Builtin::Num => {
             if args.len() != 1 {
-                return Err(err(format!("num() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "num() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             match &args[0] {
                 Value::Number(n) => Ok(Value::Number(*n)),
@@ -823,12 +856,7 @@ pub fn call_builtin<W: Write>(
                     expect_int(&args[1], "range", line, column)?,
                     expect_int(&args[2], "range", line, column)?,
                 ),
-                n => {
-                    return Err(err(format!(
-                        "range() expects 1 to 3 arguments, got {}.",
-                        n
-                    )))
-                }
+                n => return Err(err(format!("range() expects 1 to 3 arguments, got {}.", n))),
             };
 
             if step == 0 {
@@ -869,7 +897,10 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Pop => {
             if args.len() != 1 {
-                return Err(err(format!("pop() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "pop() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             match &args[0] {
                 Value::List(items) => items
@@ -903,7 +934,10 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Keys => {
             if args.len() != 1 {
-                return Err(err(format!("keys() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "keys() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             match &args[0] {
                 Value::Dict(entries) => {
@@ -1025,7 +1059,10 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Abs => {
             if args.len() != 1 {
-                return Err(err(format!("abs() expects 1 argument, got {}.", args.len())));
+                return Err(err(format!(
+                    "abs() expects 1 argument, got {}.",
+                    args.len()
+                )));
             }
             match &args[0] {
                 Value::Number(n) => Ok(Value::Number(n.abs())),
@@ -1096,7 +1133,10 @@ pub fn call_builtin<W: Write>(
                     args.len()
                 )));
             }
-            let cli_args: Vec<Value> = std::env::args().skip(1).map(Value::String).collect();
+            let cli_args: Vec<Value> = current_script_args()
+                .into_iter()
+                .map(Value::String)
+                .collect();
             Ok(Value::new_list(cli_args))
         }
         Builtin::EnvGet => {
@@ -1333,7 +1373,10 @@ pub fn call_builtin<W: Write>(
         }
         Builtin::Cwd => {
             if !args.is_empty() {
-                return Err(err(format!("cwd() expects 0 arguments, got {}.", args.len())));
+                return Err(err(format!(
+                    "cwd() expects 0 arguments, got {}.",
+                    args.len()
+                )));
             }
             std::env::current_dir()
                 .map(|p| Value::String(p.to_string_lossy().to_string()))
@@ -1426,7 +1469,9 @@ pub fn call_builtin<W: Write>(
                     std::thread::sleep(Duration::from_millis(*ms as u64));
                     Ok(Value::Null)
                 }
-                Value::Number(_) => Err(err("sleep() requires a non-negative finite Number.".into())),
+                Value::Number(_) => {
+                    Err(err("sleep() requires a non-negative finite Number.".into()))
+                }
                 other => Err(err(format!(
                     "sleep() expects a Number of milliseconds, found {}.",
                     other.type_name()
@@ -2038,7 +2083,9 @@ pub fn call_builtin<W: Write>(
             let ttl = if args.len() == 3 {
                 let n = expect_int(&args[2], "crypto.jwt_sign", line, column)?;
                 if n < 0 {
-                    return Err(err("crypto.jwt_sign() ttl_seconds must be >= 0.".to_string()));
+                    return Err(err(
+                        "crypto.jwt_sign() ttl_seconds must be >= 0.".to_string()
+                    ));
                 }
                 Some(n as u64)
             } else {
@@ -2100,9 +2147,8 @@ pub fn call_builtin<W: Write>(
             } else {
                 expect_str_arg(&args[0], "env_load", "path", line, column)?
             };
-            let content = fs::read_to_string(path_str).map_err(|e| {
-                err(format!("env_load() could not read '{}': {}", path_str, e))
-            })?;
+            let content = fs::read_to_string(path_str)
+                .map_err(|e| err(format!("env_load() could not read '{}': {}", path_str, e)))?;
             let mut loaded = 0usize;
             for raw_line in content.lines() {
                 let mut line_txt = raw_line.trim();
@@ -2220,12 +2266,8 @@ pub fn call_builtin<W: Write>(
                     args.len().saturating_sub(1)
                 )));
             }
-            let server = extract_http_server_receiver(
-                &args[0],
-                "enable_security_headers",
-                line,
-                column,
-            )?;
+            let server =
+                extract_http_server_receiver(&args[0], "enable_security_headers", line, column)?;
             server.enable_security_headers();
             Ok(Value::HttpServer(server))
         }
@@ -2262,10 +2304,18 @@ pub fn call_builtin<W: Write>(
             logging::set_format(fmt, line, column)?;
             Ok(Value::Null)
         }
-        Builtin::LogDebug => dispatch_log_builtin(logging::LEVEL_DEBUG, "debug", &args, output, line, column),
-        Builtin::LogInfo => dispatch_log_builtin(logging::LEVEL_INFO, "info", &args, output, line, column),
-        Builtin::LogWarn => dispatch_log_builtin(logging::LEVEL_WARN, "warn", &args, output, line, column),
-        Builtin::LogError => dispatch_log_builtin(logging::LEVEL_ERROR, "error", &args, output, line, column),
+        Builtin::LogDebug => {
+            dispatch_log_builtin(logging::LEVEL_DEBUG, "debug", &args, output, line, column)
+        }
+        Builtin::LogInfo => {
+            dispatch_log_builtin(logging::LEVEL_INFO, "info", &args, output, line, column)
+        }
+        Builtin::LogWarn => {
+            dispatch_log_builtin(logging::LEVEL_WARN, "warn", &args, output, line, column)
+        }
+        Builtin::LogError => {
+            dispatch_log_builtin(logging::LEVEL_ERROR, "error", &args, output, line, column)
+        }
         Builtin::HttpClientPut => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(err(format!(
@@ -2460,7 +2510,9 @@ pub fn call_builtin<W: Write>(
                 }
             } else {
                 for arg in &args {
-                    segs.push(expect_str_arg(arg, "path.join", "segment", line, column)?.to_string());
+                    segs.push(
+                        expect_str_arg(arg, "path.join", "segment", line, column)?.to_string(),
+                    );
                 }
             }
             Ok(Value::String(path_mod::join_segments(&segs)))
@@ -2674,7 +2726,13 @@ pub fn call_builtin<W: Write>(
                 )));
             }
             let msg = if args.len() == 2 {
-                Some(expect_str_arg(&args[1], "testing.assert", "message", line, column)?)
+                Some(expect_str_arg(
+                    &args[1],
+                    "testing.assert",
+                    "message",
+                    line,
+                    column,
+                )?)
             } else {
                 None
             };
@@ -2688,7 +2746,13 @@ pub fn call_builtin<W: Write>(
                 )));
             }
             let msg = if args.len() == 3 {
-                Some(expect_str_arg(&args[2], "testing.assert_eq", "message", line, column)?)
+                Some(expect_str_arg(
+                    &args[2],
+                    "testing.assert_eq",
+                    "message",
+                    line,
+                    column,
+                )?)
             } else {
                 None
             };
@@ -2702,7 +2766,13 @@ pub fn call_builtin<W: Write>(
                 )));
             }
             let msg = if args.len() == 3 {
-                Some(expect_str_arg(&args[2], "testing.assert_ne", "message", line, column)?)
+                Some(expect_str_arg(
+                    &args[2],
+                    "testing.assert_ne",
+                    "message",
+                    line,
+                    column,
+                )?)
             } else {
                 None
             };

@@ -3,17 +3,17 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::bytecode::{BytecodeModule, Constant, Instruction};
 use crate::http;
 use crate::interpreter::RuntimeError;
-use crate::runtime;
+use crate::runtime::{self, MAX_CALL_DEPTH};
 use crate::value::{
     Builtin, ClassValue, ClosureValue, InstanceValue, UpvalueRef, UpvalueState, Value,
 };
-
-const MAX_VM_FRAMES: usize = 256;
 
 /// Fast non-cryptographic hasher (FxHash) for internal VM symbol lookups.
 #[derive(Default)]
@@ -63,6 +63,10 @@ pub struct Vm<W: Write = io::Stdout> {
     try_handlers: Vec<TryHandler>,
     output: W,
     input: Box<dyn BufRead>,
+    interrupt_flag: Option<Arc<AtomicBool>>,
+    max_steps: Option<u64>,
+    steps: u64,
+    limits_enabled: bool,
 }
 
 impl Vm<io::Stdout> {
@@ -98,7 +102,50 @@ impl<W: Write> Vm<W> {
             try_handlers: Vec::new(),
             output,
             input,
+            interrupt_flag: None,
+            max_steps: None,
+            steps: 0,
+            limits_enabled: false,
         }
+    }
+
+    /// Attaches a cooperative interruption flag (e.g. from Ctrl-C or a timeout watchdog).
+    pub fn set_interrupt_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
+        self.interrupt_flag = flag;
+        self.limits_enabled = self.interrupt_flag.is_some() || self.max_steps.is_some();
+    }
+
+    /// Caps the maximum number of VM bytecode instructions executed before returning a clean error.
+    pub fn set_max_steps(&mut self, max_steps: Option<u64>) {
+        self.max_steps = max_steps;
+        self.steps = 0;
+        self.limits_enabled = self.interrupt_flag.is_some() || self.max_steps.is_some();
+    }
+
+    #[inline(never)]
+    fn check_execution_limits(&mut self, line: usize, column: usize) -> Result<(), RuntimeError> {
+        if self
+            .interrupt_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(RuntimeError {
+                message: "Execution interrupted.".to_string(),
+                line,
+                column,
+            });
+        }
+        if let Some(limit) = self.max_steps {
+            self.steps = self.steps.saturating_add(1);
+            if self.steps > limit {
+                return Err(RuntimeError {
+                    message: format!("Execution step limit ({}) exceeded.", limit),
+                    line,
+                    column,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn run(&mut self, module: &BytecodeModule) -> Result<Value, RuntimeError> {
@@ -112,6 +159,7 @@ impl<W: Write> Vm<W> {
         self.frames.clear();
         self.open_upvalues.clear();
         self.try_handlers.clear();
+        self.steps = 0;
 
         let main_closure = Rc::new(ClosureValue {
             chunk: Rc::new(module.main.clone()),
@@ -133,8 +181,13 @@ impl<W: Write> Vm<W> {
             match self.exec_until_trap(target_depth) {
                 Ok(val) => return Ok(val),
                 Err(err) => {
-                    if let Some(handler) = self.try_handlers.last().copied() {
-                        if handler.frame_index >= target_depth {
+                    if !err.is_uncatchable() {
+                        let matching_handler = self
+                            .try_handlers
+                            .last()
+                            .copied()
+                            .filter(|h| h.frame_index >= target_depth);
+                        if let Some(handler) = matching_handler {
                             self.try_handlers.pop();
                             self.frames.truncate(handler.frame_index + 1);
                             self.close_upvalues_from(handler.stack_depth);
@@ -167,6 +220,10 @@ impl<W: Write> Vm<W> {
         loop {
             let frame = active.as_mut().expect("active frame missing");
             let cur_ip = frame.ip;
+            if self.limits_enabled {
+                let (line, column) = span_at(&frame.closure, cur_ip);
+                self.check_execution_limits(line, column)?;
+            }
             let inst = frame.closure.chunk.instructions[cur_ip];
             frame.ip = cur_ip + 1;
 
@@ -331,8 +388,13 @@ impl<W: Write> Vm<W> {
                         (slot_ref, rhs_val) => {
                             let lhs_val = std::mem::replace(slot_ref, Value::Null);
                             let (line, column) = span_at(&frame.closure, cur_ip);
-                            let res =
-                                runtime::eval_binary(BinaryOp::Add, lhs_val, rhs_val, line, column)?;
+                            let res = runtime::eval_binary(
+                                BinaryOp::Add,
+                                lhs_val,
+                                rhs_val,
+                                line,
+                                column,
+                            )?;
                             self.stack[target_idx] = res;
                         }
                     }
@@ -803,7 +865,7 @@ impl<W: Write> Vm<W> {
                     // Fast path: direct Likha Closure call (pure move of caller frame, 1 Rc::clone total).
                     if let Value::Closure(callee_closure) = &self.stack[callee_idx] {
                         if argc == callee_closure.chunk.arity as usize
-                            && self.frames.len() + 1 < MAX_VM_FRAMES
+                            && self.frames.len() < MAX_CALL_DEPTH
                         {
                             let old_frame = std::mem::replace(
                                 frame,
@@ -835,8 +897,7 @@ impl<W: Write> Vm<W> {
                     if let Value::Instance(inst) = &self.stack[recv_idx] {
                         if let Some(fval) = inst.fields.borrow().get(name) {
                             field_override = Some(fval.clone());
-                        } else if let Some(Value::Closure(m_closure)) =
-                            inst.class.find_method(name)
+                        } else if let Some(Value::Closure(m_closure)) = inst.class.find_method(name)
                         {
                             fast_method = Some(m_closure);
                         }
@@ -857,12 +918,12 @@ impl<W: Write> Vm<W> {
                                 column,
                             });
                         }
-                        if self.frames.len() + 1 >= MAX_VM_FRAMES {
+                        if self.frames.len() >= MAX_CALL_DEPTH {
                             let (line, column) = span_at(&frame.closure, cur_ip);
                             return Err(RuntimeError {
                                 message: format!(
                                     "Maximum call depth ({}) exceeded while calling '{}'.",
-                                    MAX_VM_FRAMES, name
+                                    MAX_CALL_DEPTH, name
                                 ),
                                 line,
                                 column,
@@ -984,13 +1045,8 @@ impl<W: Write> Vm<W> {
                         expect_const_name(&frame.closure.chunk.constants[idx as usize]);
                     let superclass = self.pop(line, column)?;
                     let receiver = self.pop(line, column)?;
-                    let bound = runtime::get_super_method(
-                        receiver,
-                        superclass,
-                        method_name,
-                        line,
-                        column,
-                    )?;
+                    let bound =
+                        runtime::get_super_method(receiver, superclass, method_name, line, column)?;
                     self.stack.push(bound);
                 }
                 Instruction::Return => {
@@ -1042,7 +1098,12 @@ impl<W: Write> Vm<W> {
         }
     }
 
-    fn dispatch_call(&mut self, argc: usize, line: usize, column: usize) -> Result<(), RuntimeError> {
+    fn dispatch_call(
+        &mut self,
+        argc: usize,
+        line: usize,
+        column: usize,
+    ) -> Result<(), RuntimeError> {
         let callee_idx = self.stack.len() - argc - 1;
         let callee = self.stack[callee_idx].clone();
         match callee {
@@ -1084,11 +1145,11 @@ impl<W: Write> Vm<W> {
                         column,
                     });
                 }
-                if self.frames.len() >= MAX_VM_FRAMES {
+                if self.frames.len() > MAX_CALL_DEPTH {
                     return Err(RuntimeError {
                         message: format!(
                             "Maximum call depth ({}) exceeded while calling '{}'.",
-                            MAX_VM_FRAMES, callee_closure.chunk.name
+                            MAX_CALL_DEPTH, callee_closure.chunk.name
                         ),
                         line,
                         column,
@@ -1129,11 +1190,11 @@ impl<W: Write> Vm<W> {
                         column,
                     });
                 }
-                if self.frames.len() >= MAX_VM_FRAMES {
+                if self.frames.len() > MAX_CALL_DEPTH {
                     return Err(RuntimeError {
                         message: format!(
                             "Maximum call depth ({}) exceeded while calling '{}'.",
-                            MAX_VM_FRAMES, bm.name
+                            MAX_CALL_DEPTH, bm.name
                         ),
                         line,
                         column,
@@ -1211,11 +1272,11 @@ impl<W: Write> Vm<W> {
                             column,
                         });
                     }
-                    if self.frames.len() >= MAX_VM_FRAMES {
+                    if self.frames.len() > MAX_CALL_DEPTH {
                         return Err(RuntimeError {
                             message: format!(
                                 "Maximum call depth ({}) exceeded while calling '{}.init'.",
-                                MAX_VM_FRAMES, class.name
+                                MAX_CALL_DEPTH, class.name
                             ),
                             line,
                             column,

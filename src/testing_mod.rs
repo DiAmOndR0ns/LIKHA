@@ -31,9 +31,7 @@ pub fn assert_eq(
     if actual == expected {
         Ok(Value::Null)
     } else {
-        let prefix = msg
-            .map(|m| format!("{}: ", m))
-            .unwrap_or_default();
+        let prefix = msg.map(|m| format!("{}: ", m)).unwrap_or_default();
         Err(RuntimeError {
             message: format!(
                 "AssertionError: {}expected {} ({}), got {} ({}).",
@@ -59,9 +57,7 @@ pub fn assert_ne(
     if actual != unexpected {
         Ok(Value::Null)
     } else {
-        let prefix = msg
-            .map(|m| format!("{}: ", m))
-            .unwrap_or_default();
+        let prefix = msg.map(|m| format!("{}: ", m)).unwrap_or_default();
         Err(RuntimeError {
             message: format!(
                 "AssertionError: {}expected value not equal to {}.",
@@ -124,9 +120,7 @@ pub fn assert_contains(
     if found {
         Ok(Value::Null)
     } else {
-        let prefix = msg
-            .map(|m| format!("{}: ", m))
-            .unwrap_or_default();
+        let prefix = msg.map(|m| format!("{}: ", m)).unwrap_or_default();
         Err(RuntimeError {
             message: format!(
                 "AssertionError: {}expected {} to contain {}.",

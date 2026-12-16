@@ -135,10 +135,17 @@ app.start("{addr}", 10)
         ),
     );
     assert!(r3.starts_with("HTTP/1.1 201 Created"), "got: {}", r3);
-    assert!(r3.contains(r#"{"created":"42","name":"Romar"}"#), "got: {}", r3);
+    assert!(
+        r3.contains(r#"{"created":"42","name":"Romar"}"#),
+        "got: {}",
+        r3
+    );
 
     // 4. GET /items/42?verbose=1 -> route param + query param
-    let r4 = send_http(&addr, "GET /items/42?verbose=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r4 = send_http(
+        &addr,
+        "GET /items/42?verbose=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r4.starts_with("HTTP/1.1 200 OK"), "got: {}", r4);
     assert!(
         r4.contains(r#"{"id":"42","name":"Romar","verbose":true}"#),
@@ -157,7 +164,11 @@ app.start("{addr}", 10)
         ),
     );
     assert!(r5.starts_with("HTTP/1.1 200 OK"), "got: {}", r5);
-    assert!(r5.contains(r#"{"updated":"42","name":"Likha"}"#), "got: {}", r5);
+    assert!(
+        r5.contains(r#"{"updated":"42","name":"Likha"}"#),
+        "got: {}",
+        r5
+    );
 
     // 6. PATCH /items/42
     let patch_body = r#"{"suffix":" Backend"}"#;
@@ -177,7 +188,10 @@ app.start("{addr}", 10)
     );
 
     // 7. DELETE /items/42
-    let r7 = send_http(&addr, "DELETE /items/42 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let r7 = send_http(
+        &addr,
+        "DELETE /items/42 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
     assert!(r7.starts_with("HTTP/1.1 200 OK"), "got: {}", r7);
     assert!(r7.contains(r#"{"deleted":"42"}"#), "got: {}", r7);
 
@@ -188,7 +202,11 @@ app.start("{addr}", 10)
 
     // 9. POST / -> 405 Method Not Allowed (path exists for GET)
     let r9 = send_http(&addr, "POST / HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(r9.starts_with("HTTP/1.1 405 Method Not Allowed"), "got: {}", r9);
+    assert!(
+        r9.starts_with("HTTP/1.1 405 Method Not Allowed"),
+        "got: {}",
+        r9
+    );
     assert!(r9.contains("Allow: GET"), "got: {}", r9);
 
     // 10. GET /boom -> 500 Internal Server Error JSON without crashing server

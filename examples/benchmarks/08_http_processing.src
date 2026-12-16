@@ -1,0 +1,34 @@
+# Workload 8: HTTP router setup, JSON request validation & response formatting throughput
+import http
+
+fn handle_item(req):
+    let data = json_parse(req["body"])
+    return http.json(200, {
+        "ok": true,
+        "id": req["params"]["id"],
+        "name": trim(data["name"]),
+    })
+
+fn http_processing_work():
+    let app = http.create_server()
+    app.enable_cors("*")
+    app.enable_security_headers()
+    app.get("/health", fn(req): http.json(200, {"status": "ok"}))
+    app.post("/items/:id", handle_item)
+    let route_count = len(app.routes())
+
+    let total_bytes = 0
+    let i = 0
+    while i < 500:
+        let req = {
+            "method": "POST",
+            "path": "/items/" + str(i),
+            "params": {"id": str(i)},
+            "body": "{\"name\":\"  item_" + str(i) + "  \"}",
+        }
+        let resp = handle_item(req)
+        total_bytes += len(resp["body"])
+        i += 1
+    return route_count + total_bytes
+
+print(http_processing_work())

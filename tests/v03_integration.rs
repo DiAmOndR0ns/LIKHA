@@ -21,7 +21,8 @@ fn executes_v03_demo_file() {
     let source =
         std::fs::read_to_string("examples/v03_demo.src").expect("examples/v03_demo.src missing");
     let output = run_ok(&source);
-    assert!(output.contains("Word counts: {\"rust\": 2, \"is\": 2, \"fast\": 1, \"and\": 1, \"fun\": 1}\n"));
+    assert!(output
+        .contains("Word counts: {\"rust\": 2, \"is\": 2, \"fast\": 1, \"and\": 1, \"fun\": 1}\n"));
     assert!(output.contains("Keys: rust, is, fast, and, fun\n"));
     assert!(output.contains("Squares: [1, 4, 9, 16, 25]\n"));
     assert!(output.contains("Min/Max: 1 / 25\n"));

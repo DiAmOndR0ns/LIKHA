@@ -1,4 +1,4 @@
-# Likha Programming Language (`v2.0.0`)
+# Likha Programming Language (`v2.1.0`)
 
 **Write once. Build anywhere.**
 
@@ -36,7 +36,7 @@ likha run --vm --release
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\package-vsix.ps1
-code --install-extension dist\likha-lang-2.0.0.vsix
+code --install-extension dist\likha-lang-2.1.0.vsix
 ```
 
 ---
@@ -55,10 +55,14 @@ code --install-extension dist\likha-lang-2.0.0.vsix
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Compiler architecture & complete v0.1 → v2.0 roadmap |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributor setup, engineering principles & PR checklist |
 | [CHANGELOG.md](CHANGELOG.md) | Full release history |
+| [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) | Documented language, runtime & backend limitations |
+| [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) | 10-workload benchmark suite, methodology & optimization roadmap |
+| [docs/SECURITY_ASSESSMENT.md](docs/SECURITY_ASSESSMENT.md) | Security review findings, mitigations & dependency audit |
+| [docs/INSTALL_VALIDATION.md](docs/INSTALL_VALIDATION.md) | Clean installation & first-time developer verification guide |
 
 ---
 
-## Key Capabilities (`v2.0.0`)
+## Key Capabilities (`v2.1.0`)
 
 - **Expressive Python-Inspired Core:** 4-space indentation blocks, dynamic typing, lists, immutable tuples, insertion-ordered dicts, destructuring (`let (a, b) = ...`, `for (k, v) in ...`), closures, single-inheritance OOP (`class`, `super`, bound methods), `try`/`catch`, triple-quoted multiline strings/SQL, and namespaced imports (`import "..." as alias`).
 - **Multi-Backend Execution:** Tree-Walk Interpreter (`src/interpreter.rs`), optimizing Stack Bytecode VM (`src/compiler.rs`, `src/vm.rs`, ~9x faster via constant folding, dead-code elimination, and superinstructions), Standalone Native Executables (`--emit exe`), and cross-platform LLVM IR (`--emit ll`).
@@ -77,4 +81,6 @@ code --install-extension dist\likha-lang-2.0.0.vsix
 - `examples/v10_algorithms_demo.src` — Tuples, destructuring & Graph BFS
 - `examples/v11_scripting_demo.src` / `examples/v11_backend_api.src` — Scripting & REST backend
 - `examples/student_api/` — Complete full-stack SQLite + REST + Web UI app written 100% in Likha
-- `examples/benchmark.src` — 5-workload performance benchmark suite
+- `examples/task_manager/` — Real-world CLI task manager with local package dependency, OOP, closures & JSON storage
+- `examples/student_manager/` — Real-world SQLite CLI with migrations, atomic transactions & JSON export
+- `examples/benchmark.src` & `examples/benchmarks/` — 10-workload performance benchmark suite (`likha bench --suite`)

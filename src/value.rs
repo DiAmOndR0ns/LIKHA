@@ -475,7 +475,11 @@ pub struct BoundMethodValue {
 
 impl fmt::Debug for BoundMethodValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<bound method {}.{}>", self.receiver.class.name, self.name)
+        write!(
+            f,
+            "<bound method {}.{}>",
+            self.receiver.class.name, self.name
+        )
     }
 }
 
@@ -628,7 +632,11 @@ impl Value {
         Value::HttpServer(Rc::new(handle))
     }
 
-    pub fn new_native_bound_method(receiver: Value, builtin: Builtin, name: impl Into<String>) -> Self {
+    pub fn new_native_bound_method(
+        receiver: Value,
+        builtin: Builtin,
+        name: impl Into<String>,
+    ) -> Self {
         Value::NativeBoundMethod(Rc::new(NativeBoundMethodValue {
             receiver,
             builtin,

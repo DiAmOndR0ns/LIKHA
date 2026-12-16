@@ -59,7 +59,11 @@ pub fn format_parse_error(source: &str, file_name: Option<&str>, error: &ParseEr
     )
 }
 
-pub fn format_semantic_error(source: &str, file_name: Option<&str>, error: &SemanticError) -> String {
+pub fn format_semantic_error(
+    source: &str,
+    file_name: Option<&str>,
+    error: &SemanticError,
+) -> String {
     format_diagnostic(
         source,
         file_name,
@@ -112,7 +116,13 @@ pub fn suggest_similar<'a>(
     if target.len() < 2 {
         return None;
     }
-    let max_dist = if target.len() <= 4 { 1 } else if target.len() <= 8 { 2 } else { 3 };
+    let max_dist = if target.len() <= 4 {
+        1
+    } else if target.len() <= 8 {
+        2
+    } else {
+        3
+    };
     let target_lower = target.to_ascii_lowercase();
     let mut best: Option<(usize, &str)> = None;
 
@@ -146,10 +156,12 @@ fn levenshtein(a: &str, b: &str) -> usize {
     for i in 1..=m {
         curr[0] = i;
         for j in 1..=n {
-            let cost = if a_chars[i - 1] == b_chars[j - 1] { 0 } else { 1 };
-            curr[j] = (prev[j] + 1)
-                .min(curr[j - 1] + 1)
-                .min(prev[j - 1] + cost);
+            let cost = if a_chars[i - 1] == b_chars[j - 1] {
+                0
+            } else {
+                1
+            };
+            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }

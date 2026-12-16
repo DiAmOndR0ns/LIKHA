@@ -1,0 +1,56 @@
+# Domain models for the SQLite Student Management CLI application.
+
+class Person:
+    fn init(self, id, name):
+        self.id = id
+        self.name = name
+
+    fn display_name(self):
+        return "#" + str(self.id) + " " + self.name
+
+class Student(Person):
+    fn init(self, id, name, course, year_level, gpa):
+        super.init(id, name)
+        self.course = course
+        self.year_level = year_level
+        self.gpa = gpa
+
+    fn standing(self):
+        if self.gpa >= 3.5:
+            return "Dean's List"
+        elif self.gpa >= 2.0:
+            return "Good Standing"
+        return "Academic Probation"
+
+    fn format_row(self):
+        return (
+            self.display_name()
+            + " | "
+            + self.course
+            + " Y"
+            + str(self.year_level)
+            + " | GPA="
+            + str(self.gpa)
+            + " ("
+            + self.standing()
+            + ")"
+        )
+
+    fn to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "course": self.course,
+            "year_level": self.year_level,
+            "gpa": self.gpa,
+            "standing": self.standing(),
+        }
+
+fn from_row(row):
+    return Student(
+        row["id"],
+        row["name"],
+        row["course"],
+        row["year_level"],
+        row["gpa"]
+    )

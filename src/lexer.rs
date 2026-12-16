@@ -9,7 +9,11 @@ pub struct LexError {
 
 impl std::fmt::Display for LexError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[line {}, column {}] {}", self.line, self.column, self.message)
+        write!(
+            f,
+            "[line {}, column {}] {}",
+            self.line, self.column, self.message
+        )
     }
 }
 
@@ -52,7 +56,9 @@ impl Lexer {
 
             if self.at_line_start && self.open_delimiters.is_empty() {
                 self.scan_indentation();
-                if self.is_at_end() { break; }
+                if self.is_at_end() {
+                    break;
+                }
                 if self.peek() == Some('\n') {
                     self.advance();
                     self.line += 1;
@@ -65,7 +71,9 @@ impl Lexer {
                     continue;
                 }
                 self.at_line_start = false;
-                if self.is_at_end() { break; }
+                if self.is_at_end() {
+                    break;
+                }
                 self.start = self.current;
                 self.start_column = self.column;
             }
@@ -91,16 +99,27 @@ impl Lexer {
         }
         self.add_at(TokenKind::Eof, self.line, self.column);
 
-        if self.errors.is_empty() { Ok(self.tokens) } else { Err(self.errors) }
+        if self.errors.is_empty() {
+            Ok(self.tokens)
+        } else {
+            Err(self.errors)
+        }
     }
 
     fn scan_indentation(&mut self) {
         let mut width = 0usize;
         while let Some(ch) = self.peek() {
             match ch {
-                ' ' => { width += 1; self.advance(); }
+                ' ' => {
+                    width += 1;
+                    self.advance();
+                }
                 '\t' => {
-                    self.error_at(self.line, self.column, "Tabs are not allowed for indentation; use spaces.");
+                    self.error_at(
+                        self.line,
+                        self.column,
+                        "Tabs are not allowed for indentation; use spaces.",
+                    );
                     width += 4;
                     self.advance();
                 }
@@ -123,7 +142,11 @@ impl Lexer {
                 self.add_at(TokenKind::Dedent, self.line, 1);
             }
             if width != *self.indent_stack.last().unwrap() {
-                self.error_at(self.line, 1, "Indentation does not match any previous level.");
+                self.error_at(
+                    self.line,
+                    1,
+                    "Indentation does not match any previous level.",
+                );
             }
         }
     }
@@ -132,7 +155,8 @@ impl Lexer {
         let ch = self.advance();
         match ch {
             '(' => {
-                self.open_delimiters.push(('(', self.line, self.start_column));
+                self.open_delimiters
+                    .push(('(', self.line, self.start_column));
                 self.add(TokenKind::LeftParen);
             }
             ')' => {
@@ -145,7 +169,8 @@ impl Lexer {
                 self.add(TokenKind::RightParen);
             }
             '[' => {
-                self.open_delimiters.push(('[', self.line, self.start_column));
+                self.open_delimiters
+                    .push(('[', self.line, self.start_column));
                 self.add(TokenKind::LeftBracket);
             }
             ']' => {
@@ -158,7 +183,8 @@ impl Lexer {
                 self.add(TokenKind::RightBracket);
             }
             '{' => {
-                self.open_delimiters.push(('{', self.line, self.start_column));
+                self.open_delimiters
+                    .push(('{', self.line, self.start_column));
                 self.add(TokenKind::LeftBrace);
             }
             '}' => {
@@ -174,44 +200,80 @@ impl Lexer {
             ':' => self.add(TokenKind::Colon),
             '.' => self.add(TokenKind::Dot),
             '+' => {
-                let kind = if self.matches('=') { TokenKind::PlusEqual } else { TokenKind::Plus };
+                let kind = if self.matches('=') {
+                    TokenKind::PlusEqual
+                } else {
+                    TokenKind::Plus
+                };
                 self.add(kind);
             }
             '-' => {
-                let kind = if self.matches('=') { TokenKind::MinusEqual } else { TokenKind::Minus };
+                let kind = if self.matches('=') {
+                    TokenKind::MinusEqual
+                } else {
+                    TokenKind::Minus
+                };
                 self.add(kind);
             }
             '*' => {
-                let kind = if self.matches('=') { TokenKind::StarEqual } else { TokenKind::Star };
+                let kind = if self.matches('=') {
+                    TokenKind::StarEqual
+                } else {
+                    TokenKind::Star
+                };
                 self.add(kind);
             }
             '/' => {
-                let kind = if self.matches('=') { TokenKind::SlashEqual } else { TokenKind::Slash };
+                let kind = if self.matches('=') {
+                    TokenKind::SlashEqual
+                } else {
+                    TokenKind::Slash
+                };
                 self.add(kind);
             }
             '%' => {
-                let kind = if self.matches('=') { TokenKind::PercentEqual } else { TokenKind::Percent };
+                let kind = if self.matches('=') {
+                    TokenKind::PercentEqual
+                } else {
+                    TokenKind::Percent
+                };
                 self.add(kind);
             }
             '=' => {
-                let kind = if self.matches('=') { TokenKind::EqualEqual } else { TokenKind::Equal };
+                let kind = if self.matches('=') {
+                    TokenKind::EqualEqual
+                } else {
+                    TokenKind::Equal
+                };
                 self.add(kind);
             }
             '!' => {
-                let kind = if self.matches('=') { TokenKind::BangEqual } else { TokenKind::Bang };
+                let kind = if self.matches('=') {
+                    TokenKind::BangEqual
+                } else {
+                    TokenKind::Bang
+                };
                 self.add(kind);
             }
             '>' => {
-                let kind = if self.matches('=') { TokenKind::GreaterEqual } else { TokenKind::Greater };
+                let kind = if self.matches('=') {
+                    TokenKind::GreaterEqual
+                } else {
+                    TokenKind::Greater
+                };
                 self.add(kind);
             }
             '<' => {
-                let kind = if self.matches('=') { TokenKind::LessEqual } else { TokenKind::Less };
+                let kind = if self.matches('=') {
+                    TokenKind::LessEqual
+                } else {
+                    TokenKind::Less
+                };
                 self.add(kind);
             }
             '"' | '\'' => self.string(ch),
             '#' => self.skip_comment(),
-            ' ' | '\t' | '\r' => {},
+            ' ' | '\t' | '\r' => {}
             '\n' => {
                 if self.open_delimiters.is_empty() {
                     self.add(TokenKind::Newline);
@@ -230,14 +292,19 @@ impl Lexer {
     }
 
     fn number(&mut self) {
-        while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.advance(); }
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.advance();
+        }
         if self.peek() == Some('.') && self.peek_next().is_some_and(|c| c.is_ascii_digit()) {
             self.advance();
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.advance(); }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.advance();
+            }
         }
         let text: String = self.chars[self.start..self.current].iter().collect();
         match text.parse::<f64>() {
-            Ok(value) => self.add(TokenKind::Number(value)),
+            Ok(value) if value.is_finite() => self.add(TokenKind::Number(value)),
+            Ok(_) => self.error("Numeric literal overflows 64-bit float range."),
             Err(_) => self.error("Invalid numeric literal."),
         }
     }
@@ -245,6 +312,8 @@ impl Lexer {
     fn string(&mut self, quote: char) {
         // Support triple-quoted multiline strings ("""...""" or '''...''').
         if self.peek() == Some(quote) && self.peek_next() == Some(quote) {
+            let start_line = self.line;
+            let start_col = self.start_column;
             self.advance();
             self.advance();
             let mut value = String::new();
@@ -256,7 +325,7 @@ impl Lexer {
                     self.advance();
                     self.advance();
                     self.advance();
-                    self.add(TokenKind::String(value));
+                    self.add_at(TokenKind::String(value), start_line, start_col);
                     return;
                 }
                 if ch == '\n' {
@@ -267,12 +336,30 @@ impl Lexer {
                 } else if ch == '\\' {
                     self.advance();
                     match self.peek() {
-                        Some('n') => { self.advance(); value.push('\n'); }
-                        Some('t') => { self.advance(); value.push('\t'); }
-                        Some('r') => { self.advance(); value.push('\r'); }
-                        Some('\\') => { self.advance(); value.push('\\'); }
-                        Some('"') => { self.advance(); value.push('"'); }
-                        Some('\'') => { self.advance(); value.push('\''); }
+                        Some('n') => {
+                            self.advance();
+                            value.push('\n');
+                        }
+                        Some('t') => {
+                            self.advance();
+                            value.push('\t');
+                        }
+                        Some('r') => {
+                            self.advance();
+                            value.push('\r');
+                        }
+                        Some('\\') => {
+                            self.advance();
+                            value.push('\\');
+                        }
+                        Some('"') => {
+                            self.advance();
+                            value.push('"');
+                        }
+                        Some('\'') => {
+                            self.advance();
+                            value.push('\'');
+                        }
                         Some('\n') => {
                             self.advance();
                             self.line += 1;
@@ -292,7 +379,11 @@ impl Lexer {
                     value.push(self.advance());
                 }
             }
-            self.error("Unterminated multiline string literal.");
+            self.error_at(
+                start_line,
+                start_col,
+                "Unterminated multiline string literal.",
+            );
             return;
         }
 
@@ -310,16 +401,38 @@ impl Lexer {
             if ch == '\\' {
                 self.advance();
                 match self.peek() {
-                    Some('n') => { self.advance(); value.push('\n'); }
-                    Some('t') => { self.advance(); value.push('\t'); }
-                    Some('r') => { self.advance(); value.push('\r'); }
-                    Some('\\') => { self.advance(); value.push('\\'); }
-                    Some('"') => { self.advance(); value.push('"'); }
-                    Some('\'') => { self.advance(); value.push('\''); }
+                    Some('n') => {
+                        self.advance();
+                        value.push('\n');
+                    }
+                    Some('t') => {
+                        self.advance();
+                        value.push('\t');
+                    }
+                    Some('r') => {
+                        self.advance();
+                        value.push('\r');
+                    }
+                    Some('\\') => {
+                        self.advance();
+                        value.push('\\');
+                    }
+                    Some('"') => {
+                        self.advance();
+                        value.push('"');
+                    }
+                    Some('\'') => {
+                        self.advance();
+                        value.push('\'');
+                    }
                     Some('\n') | None => break,
                     Some(other) => {
                         self.advance();
-                        self.error_at(self.line, self.column.saturating_sub(1), &format!("Unknown escape sequence '\\{}'.", other));
+                        self.error_at(
+                            self.line,
+                            self.column.saturating_sub(1),
+                            &format!("Unknown escape sequence '\\{}'.", other),
+                        );
                     }
                 }
             } else {
@@ -330,7 +443,9 @@ impl Lexer {
     }
 
     fn identifier(&mut self) {
-        while self.peek().is_some_and(is_identifier_continue) { self.advance(); }
+        while self.peek().is_some_and(is_identifier_continue) {
+            self.advance();
+        }
         let text: String = self.chars[self.start..self.current].iter().collect();
         let kind = match text.as_str() {
             "let" => TokenKind::Let,
@@ -362,11 +477,18 @@ impl Lexer {
     }
 
     fn skip_comment(&mut self) {
-        while self.peek().is_some() && self.peek() != Some('\n') { self.advance(); }
+        while self.peek().is_some() && self.peek() != Some('\n') {
+            self.advance();
+        }
     }
 
     fn matches(&mut self, expected: char) -> bool {
-        if self.peek() == Some(expected) { self.advance(); true } else { false }
+        if self.peek() == Some(expected) {
+            self.advance();
+            true
+        } else {
+            false
+        }
     }
 
     fn advance(&mut self) -> char {
@@ -376,9 +498,15 @@ impl Lexer {
         ch
     }
 
-    fn peek(&self) -> Option<char> { self.chars.get(self.current).copied() }
-    fn peek_next(&self) -> Option<char> { self.chars.get(self.current + 1).copied() }
-    fn is_at_end(&self) -> bool { self.current >= self.chars.len() }
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.current).copied()
+    }
+    fn peek_next(&self) -> Option<char> {
+        self.chars.get(self.current + 1).copied()
+    }
+    fn is_at_end(&self) -> bool {
+        self.current >= self.chars.len()
+    }
 
     fn add(&mut self, kind: TokenKind) {
         self.add_at(kind, self.line, self.start_column);
@@ -393,12 +521,20 @@ impl Lexer {
     }
 
     fn error_at(&mut self, line: usize, column: usize, message: &str) {
-        self.errors.push(LexError { message: message.to_string(), line, column });
+        self.errors.push(LexError {
+            message: message.to_string(),
+            line,
+            column,
+        });
     }
 }
 
-fn is_identifier_start(c: char) -> bool { c == '_' || c.is_ascii_alphabetic() }
-fn is_identifier_continue(c: char) -> bool { is_identifier_start(c) || c.is_ascii_digit() }
+fn is_identifier_start(c: char) -> bool {
+    c == '_' || c.is_ascii_alphabetic()
+}
+fn is_identifier_continue(c: char) -> bool {
+    is_identifier_start(c) || c.is_ascii_digit()
+}
 
 #[cfg(test)]
 mod tests {
@@ -594,7 +730,9 @@ mod tests {
     fn reports_unterminated_string_and_bad_escapes() {
         assert!(Lexer::new("print(\"oops)").scan_tokens().is_err());
 
-        let err_newline = Lexer::new("let s = \"abc\\\nlet x = 1\n").scan_tokens().unwrap_err();
+        let err_newline = Lexer::new("let s = \"abc\\\nlet x = 1\n")
+            .scan_tokens()
+            .unwrap_err();
         assert_eq!(err_newline.len(), 1);
         assert_eq!(err_newline[0].line, 1);
         assert!(err_newline[0].message.contains("Unterminated"));
@@ -606,14 +744,22 @@ mod tests {
 
     #[test]
     fn reports_indentation_and_delimiter_and_character_errors() {
-        let tab_err = Lexer::new("if true:\n\tprint(1)\n").scan_tokens().unwrap_err();
+        let tab_err = Lexer::new("if true:\n\tprint(1)\n")
+            .scan_tokens()
+            .unwrap_err();
         assert!(tab_err.iter().any(|e| e.message.contains("Tabs")));
 
-        let dedent_err = Lexer::new("if true:\n    print(1)\n  print(2)\n").scan_tokens().unwrap_err();
-        assert!(dedent_err.iter().any(|e| e.message.contains("previous level")));
+        let dedent_err = Lexer::new("if true:\n    print(1)\n  print(2)\n")
+            .scan_tokens()
+            .unwrap_err();
+        assert!(dedent_err
+            .iter()
+            .any(|e| e.message.contains("previous level")));
 
         let unmatched_close = Lexer::new("print(1))\n").scan_tokens().unwrap_err();
-        assert!(unmatched_close.iter().any(|e| e.message.contains("Unmatched ')'")));
+        assert!(unmatched_close
+            .iter()
+            .any(|e| e.message.contains("Unmatched ')'")));
 
         let unclosed_open = Lexer::new("print(1 + 2\n").scan_tokens().unwrap_err();
         assert_eq!(unclosed_open[0].line, 1);
@@ -621,7 +767,9 @@ mod tests {
         assert!(unclosed_open[0].message.contains("Unclosed '('"));
 
         let unexpected = Lexer::new("let x = @\n").scan_tokens().unwrap_err();
-        assert!(unexpected.iter().any(|e| e.message.contains("Unexpected character '@'")));
+        assert!(unexpected
+            .iter()
+            .any(|e| e.message.contains("Unexpected character '@'")));
     }
 
     #[test]

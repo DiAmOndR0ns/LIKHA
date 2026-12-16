@@ -41,10 +41,7 @@ fn greet(name):
 
 greet(\"Romar\")
 ";
-    assert_eq!(
-        run_program(source),
-        "Adult\n0\n1\n2\n3\n4\nHello, Romar\n"
-    );
+    assert_eq!(run_program(source), "Adult\n0\n1\n2\n3\n4\nHello, Romar\n");
 }
 
 #[test]

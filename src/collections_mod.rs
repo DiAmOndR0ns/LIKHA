@@ -37,12 +37,7 @@ pub fn unique(val: &Value, line: usize, column: usize) -> Result<Value, RuntimeE
     Ok(Value::new_list(out))
 }
 
-pub fn sort(
-    val: &Value,
-    reverse: bool,
-    line: usize,
-    column: usize,
-) -> Result<Value, RuntimeError> {
+pub fn sort(val: &Value, reverse: bool, line: usize, column: usize) -> Result<Value, RuntimeError> {
     let mut items = extract_sequence(val, "sort", line, column)?;
     if items.len() <= 1 {
         return Ok(Value::new_list(items));
@@ -130,12 +125,7 @@ pub fn flatten(val: &Value, line: usize, column: usize) -> Result<Value, Runtime
     Ok(Value::new_list(out))
 }
 
-pub fn chunk(
-    val: &Value,
-    size: i64,
-    line: usize,
-    column: usize,
-) -> Result<Value, RuntimeError> {
+pub fn chunk(val: &Value, size: i64, line: usize, column: usize) -> Result<Value, RuntimeError> {
     if size < 1 {
         return Err(RuntimeError {
             message: "collections.chunk() size must be >= 1.".to_string(),

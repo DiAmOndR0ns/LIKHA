@@ -93,7 +93,11 @@ print(res)
     );
 
     let formatted = fs::read_to_string(&file_path).unwrap();
-    assert!(formatted.contains("fn compute(a, b):"), "got:\n{}", formatted);
+    assert!(
+        formatted.contains("fn compute(a, b):"),
+        "got:\n{}",
+        formatted
+    );
     assert!(
         formatted.contains("    let total = a + b * 2"),
         "got:\n{}",

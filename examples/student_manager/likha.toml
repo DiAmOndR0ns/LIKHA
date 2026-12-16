@@ -1,0 +1,5 @@
+[package]
+name = "student_manager"
+version = "0.1.0"
+entry = "src/main.src"
+likha = ">=2.0.0"

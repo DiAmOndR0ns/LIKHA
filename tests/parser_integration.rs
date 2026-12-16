@@ -25,7 +25,9 @@ fn greet(name):
 
 greet(\"Romar\")
 ";
-    let tokens = Lexer::new(source).scan_tokens().expect("lex should succeed");
+    let tokens = Lexer::new(source)
+        .scan_tokens()
+        .expect("lex should succeed");
     let program = Parser::new(tokens).parse().expect("parse should succeed");
 
     assert_eq!(program.statements.len(), 8);
@@ -101,7 +103,10 @@ greet(\"Romar\")
             ExprKind::Call { callee, args } => {
                 assert_eq!(callee.kind, ExprKind::Identifier("greet".into()));
                 assert_eq!(args.len(), 1);
-                assert_eq!(args[0].kind, ExprKind::Literal(Literal::String("Romar".into())));
+                assert_eq!(
+                    args[0].kind,
+                    ExprKind::Literal(Literal::String("Romar".into()))
+                );
             }
             other => panic!("expected Call expression, got {:?}", other),
         },

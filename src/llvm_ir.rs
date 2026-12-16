@@ -922,8 +922,10 @@ impl LlvmEmitter {
         let end_lbl = self.fresh_label("for.end");
 
         let pos_step = self.fresh_tmp("step.pos");
-        self.body
-            .push(format!("  {} = fcmp ogt double {}, 0.0", pos_step, step_reg));
+        self.body.push(format!(
+            "  {} = fcmp ogt double {}, 0.0",
+            pos_step, step_reg
+        ));
 
         self.body.push(format!("  br label %{}", cond_lbl));
         self.body.push(format!("{}:", cond_lbl));
@@ -935,10 +937,14 @@ impl LlvmEmitter {
         let cond = self.fresh_tmp("for.cmp");
         self.body
             .push(format!("  {} = load double, ptr {}", cur, idx_slot));
-        self.body
-            .push(format!("  {} = fcmp olt double {}, {}", cmp_lt, cur, stop_reg));
-        self.body
-            .push(format!("  {} = fcmp ogt double {}, {}", cmp_gt, cur, stop_reg));
+        self.body.push(format!(
+            "  {} = fcmp olt double {}, {}",
+            cmp_lt, cur, stop_reg
+        ));
+        self.body.push(format!(
+            "  {} = fcmp ogt double {}, {}",
+            cmp_gt, cur, stop_reg
+        ));
         self.body.push(format!(
             "  {} = select i1 {}, i1 {}, i1 {}",
             cond, pos_step, cmp_lt, cmp_gt
@@ -1003,8 +1009,10 @@ impl LlvmEmitter {
                 match val {
                     IrVal::Number(r) => {
                         let out = self.fresh_tmp("abs");
-                        self.body
-                            .push(format!("  {} = call double @llvm.fabs.f64(double {})", out, r));
+                        self.body.push(format!(
+                            "  {} = call double @llvm.fabs.f64(double {})",
+                            out, r
+                        ));
                         Ok(Some(IrVal::Number(out)))
                     }
                     _ => Err(LlvmError {
@@ -1047,8 +1055,10 @@ impl LlvmEmitter {
                     let cmp = self.fresh_tmp("ext.cmp");
                     let sel = self.fresh_tmp("ext.sel");
                     let pred = if is_min { "olt" } else { "ogt" };
-                    self.body
-                        .push(format!("  {} = fcmp {} double {}, {}", cmp, pred, next, acc));
+                    self.body.push(format!(
+                        "  {} = fcmp {} double {}, {}",
+                        cmp, pred, next, acc
+                    ));
                     self.body.push(format!(
                         "  {} = select i1 {}, double {}, double {}",
                         sel, cmp, next, acc

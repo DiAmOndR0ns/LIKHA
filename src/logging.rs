@@ -37,7 +37,7 @@ pub fn set_level(level: &str, line: usize, column: usize) -> Result<(), RuntimeE
                 ),
                 line,
                 column,
-            })
+            });
         }
     };
     MIN_LEVEL.store(parsed, Ordering::SeqCst);
@@ -106,7 +106,11 @@ fn redact_value(key: &str, value: &Value) -> Value {
     }
 }
 
-pub fn format_log_entry(level: u8, message: &str, fields: Option<&Value>) -> Result<String, String> {
+pub fn format_log_entry(
+    level: u8,
+    message: &str,
+    fields: Option<&Value>,
+) -> Result<String, String> {
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -192,7 +196,10 @@ mod tests {
         let fields = Value::new_dict(vec![
             ("user".to_string(), Value::String("romar".to_string())),
             ("password".to_string(), Value::String("hunter2".to_string())),
-            ("jwt_token".to_string(), Value::String("eyJhbGciOi...".to_string())),
+            (
+                "jwt_token".to_string(),
+                Value::String("eyJhbGciOi...".to_string()),
+            ),
         ]);
 
         let mut buf = Vec::new();
@@ -200,8 +207,16 @@ mod tests {
         let text = line.to_string();
         assert!(text.contains("\"level\":\"INFO\""), "got: {}", text);
         assert!(text.contains("\"user\":\"romar\""), "got: {}", text);
-        assert!(text.contains("\"password\":\"[REDACTED]\""), "got: {}", text);
-        assert!(text.contains("\"jwt_token\":\"[REDACTED]\""), "got: {}", text);
+        assert!(
+            text.contains("\"password\":\"[REDACTED]\""),
+            "got: {}",
+            text
+        );
+        assert!(
+            text.contains("\"jwt_token\":\"[REDACTED]\""),
+            "got: {}",
+            text
+        );
         assert!(!text.contains("hunter2"), "password leaked: {}", text);
 
         LOG_FORMAT.store(prev_fmt, Ordering::SeqCst);

@@ -102,7 +102,10 @@ fn split_timestamp(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32, &'static st
 pub fn format_iso_from_secs(unix_secs: i64) -> String {
     let (y, m, d, hh, mm, ss, _) = split_timestamp(unix_secs);
     if y < 0 {
-        format!("-{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", -y, m, d, hh, mm, ss)
+        format!(
+            "-{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            -y, m, d, hh, mm, ss
+        )
     } else {
         format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, hh, mm, ss)
     }
@@ -190,9 +193,7 @@ pub fn parse_iso(raw: &str, line: usize, column: usize) -> Result<i64, RuntimeEr
     let month = d_parts[1]
         .parse::<i64>()
         .map_err(|_| err("invalid month."))?;
-    let day = d_parts[2]
-        .parse::<i64>()
-        .map_err(|_| err("invalid day."))?;
+    let day = d_parts[2].parse::<i64>().map_err(|_| err("invalid day."))?;
 
     let (hour, minute, second, tz_offset_secs) = if let Some(time_raw) = rest {
         let mut t = time_raw.trim();
@@ -201,12 +202,18 @@ pub fn parse_iso(raw: &str, line: usize, column: usize) -> Result<i64, RuntimeEr
         if let Some(stripped) = t.strip_suffix(['Z', 'z']) {
             t = stripped;
         } else if let Some(sign_idx) = t.rfind(['+', '-']) {
-            let sign = if t.as_bytes()[sign_idx] == b'+' { 1 } else { -1 };
+            let sign = if t.as_bytes()[sign_idx] == b'+' {
+                1
+            } else {
+                -1
+            };
             let off_str = &t[sign_idx + 1..];
             let (oh, om) = match off_str.split_once(':') {
                 Some((h, m)) => (
-                    h.parse::<i64>().map_err(|_| err("invalid timezone offset hour."))?,
-                    m.parse::<i64>().map_err(|_| err("invalid timezone offset minute."))?,
+                    h.parse::<i64>()
+                        .map_err(|_| err("invalid timezone offset hour."))?,
+                    m.parse::<i64>()
+                        .map_err(|_| err("invalid timezone offset minute."))?,
                 ),
                 None if off_str.len() == 4 => (
                     off_str[..2]

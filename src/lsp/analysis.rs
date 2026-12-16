@@ -146,10 +146,15 @@ impl DocumentAnalysis {
         analysis.collect_program_symbols(&program, base_dir);
 
         // 4. Resolve imports + run semantic analysis for real-time diagnostics
-        let has_file_imports = program
-            .statements
-            .iter()
-            .any(|s| matches!(s.kind, StmtKind::Import { is_native: false, .. }));
+        let has_file_imports = program.statements.iter().any(|s| {
+            matches!(
+                s.kind,
+                StmtKind::Import {
+                    is_native: false,
+                    ..
+                }
+            )
+        });
 
         match resolve_imports_in_dir(program.clone(), base_dir) {
             Ok(resolved) => {
@@ -314,7 +319,12 @@ impl DocumentAnalysis {
                     }
                 }
                 StmtKind::Let { name, value } => {
-                    let inferred = infer_expr_type(value, var_types, &self.class_methods, &self.module_exports);
+                    let inferred = infer_expr_type(
+                        value,
+                        var_types,
+                        &self.class_methods,
+                        &self.module_exports,
+                    );
                     if let Some(ref ty) = inferred {
                         var_types.insert(name.clone(), ty.clone());
                     }
@@ -526,7 +536,10 @@ fn infer_expr_type(
         ExprKind::Call { callee, .. } => match &callee.kind {
             ExprKind::GetProp { object, name } => {
                 if let ExprKind::Identifier(obj_name) = &object.kind {
-                    let obj_ty = var_types.get(obj_name).map(String::as_str).unwrap_or(obj_name);
+                    let obj_ty = var_types
+                        .get(obj_name)
+                        .map(String::as_str)
+                        .unwrap_or(obj_name);
                     if obj_ty == "database" && name == "connect" {
                         return Some("Database".to_string());
                     }

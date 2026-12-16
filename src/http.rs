@@ -318,7 +318,10 @@ where
                                 let resp = build_json_status_response(
                                     413,
                                     "Payload Too Large",
-                                    &format!("Request body exceeds maximum size of {} bytes.", limit),
+                                    &format!(
+                                        "Request body exceeds maximum size of {} bytes.",
+                                        limit
+                                    ),
                                 );
                                 write_and_close(&mut stream, &resp);
                                 let _ = worker_tx.try_send(InboundEvent::DirectHandled);
@@ -548,6 +551,9 @@ where
     Ok(())
 }
 
+const MAX_CLIENT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CLIENT_HEADERS: usize = 128;
+
 /// Pure-Rust synchronous HTTP/1.1 client for `http.get`, `http.post`, and `http.request`.
 pub fn send_http_request(
     method: &str,
@@ -563,14 +569,33 @@ pub fn send_http_request(
         column,
     };
 
+    if method.contains(['\r', '\n', ' ']) || method.trim().is_empty() {
+        return Err(err(format!("Invalid HTTP method '{}'.", method)));
+    }
+    if url.contains(['\r', '\n']) {
+        return Err(err(
+            "HTTP URL must not contain CR or LF characters.".to_string()
+        ));
+    }
+
     let (host, port, path) = parse_http_url(url, line, column)?;
+    let mut headers: Vec<(String, String)> = Vec::with_capacity(extra_headers.len() + 4);
+    for (k, v) in extra_headers {
+        if k.contains(['\r', '\n', ':']) || k.trim().is_empty() {
+            return Err(err(format!("Invalid HTTP request header name '{}'.", k)));
+        }
+        headers.push((k.trim().to_string(), sanitize_header_text(v)));
+    }
+
     let connect_addr = format!("{}:{}", host, port);
-    let mut stream = TcpStream::connect(&connect_addr)
-        .map_err(|e| err(format!("HTTP client failed to connect to '{}': {}", connect_addr, e)))?;
+    let mut stream = TcpStream::connect(&connect_addr).map_err(|e| {
+        err(format!(
+            "HTTP client failed to connect to '{}': {}",
+            connect_addr, e
+        ))
+    })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-
-    let mut headers: Vec<(String, String)> = extra_headers.to_vec();
     let mut body_str = String::new();
     let mut auto_json = false;
     if let Some(b) = body {
@@ -611,7 +636,7 @@ pub fn send_http_request(
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
     {
-        raw_req.push_str("User-Agent: Likha/1.3\r\n");
+        raw_req.push_str("User-Agent: Likha/2.1\r\n");
     }
     if !headers
         .iter()
@@ -651,13 +676,24 @@ pub fn send_http_request(
     let status_code = status_parts
         .get(1)
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| err(format!("Invalid HTTP status line: '{}'", status_line.trim())))?;
+        .ok_or_else(|| {
+            err(format!(
+                "Invalid HTTP status line: '{}'",
+                status_line.trim()
+            ))
+        })?;
 
     let mut resp_headers: Vec<(String, Value)> = Vec::new();
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
 
     loop {
+        if resp_headers.len() >= MAX_CLIENT_HEADERS {
+            return Err(err(format!(
+                "HTTP response exceeded maximum header count ({}).",
+                MAX_CLIENT_HEADERS
+            )));
+        }
         let mut hline = String::new();
         let read = reader
             .read_line(&mut hline)
@@ -673,7 +709,16 @@ pub fn send_http_request(
             let key = k.trim().to_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_length = val.parse::<usize>().ok();
+                let parsed_len = val
+                    .parse::<usize>()
+                    .map_err(|_| err(format!("Invalid Content-Length header '{}'.", val)))?;
+                if parsed_len > MAX_CLIENT_RESPONSE_BYTES {
+                    return Err(err(format!(
+                        "HTTP response Content-Length ({}) exceeds client limit ({} bytes).",
+                        parsed_len, MAX_CLIENT_RESPONSE_BYTES
+                    )));
+                }
+                content_length = Some(parsed_len);
             } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 is_chunked = true;
             }
@@ -686,7 +731,7 @@ pub fn send_http_request(
     }
 
     let resp_body = if is_chunked {
-        read_chunked_body(&mut reader)?
+        read_chunked_body(&mut reader, line, column)?
     } else if let Some(len) = content_length {
         let mut buf = vec![0u8; len];
         reader
@@ -695,9 +740,16 @@ pub fn send_http_request(
         String::from_utf8_lossy(&buf).to_string()
     } else {
         let mut buf = Vec::new();
-        reader
+        let mut limited = reader.take((MAX_CLIENT_RESPONSE_BYTES + 1) as u64);
+        limited
             .read_to_end(&mut buf)
             .map_err(|e| err(format!("HTTP client body read failed: {}", e)))?;
+        if buf.len() > MAX_CLIENT_RESPONSE_BYTES {
+            return Err(err(format!(
+                "HTTP response body exceeded client limit ({} bytes).",
+                MAX_CLIENT_RESPONSE_BYTES
+            )));
+        }
         String::from_utf8_lossy(&buf).to_string()
     };
 
@@ -710,7 +762,11 @@ pub fn send_http_request(
     ]))
 }
 
-fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<String, RuntimeError> {
+fn read_chunked_body<R: BufRead>(
+    reader: &mut R,
+    line: usize,
+    column: usize,
+) -> Result<String, RuntimeError> {
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
@@ -718,9 +774,23 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<String, RuntimeError>
             break;
         }
         let hex = size_line.trim().split(';').next().unwrap_or("0");
-        let size = usize::from_str_radix(hex, 16).unwrap_or(0);
+        let size = usize::from_str_radix(hex, 16).map_err(|_| RuntimeError {
+            message: format!("Invalid HTTP chunk size '{}'.", hex),
+            line,
+            column,
+        })?;
         if size == 0 {
             break;
+        }
+        if out.len().saturating_add(size) > MAX_CLIENT_RESPONSE_BYTES {
+            return Err(RuntimeError {
+                message: format!(
+                    "HTTP chunked response exceeded client limit ({} bytes).",
+                    MAX_CLIENT_RESPONSE_BYTES
+                ),
+                line,
+                column,
+            });
         }
         let mut chunk = vec![0u8; size];
         if reader.read_exact(&mut chunk).is_err() {
@@ -733,7 +803,11 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<String, RuntimeError>
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-fn parse_http_url(url: &str, line: usize, column: usize) -> Result<(String, u16, String), RuntimeError> {
+fn parse_http_url(
+    url: &str,
+    line: usize,
+    column: usize,
+) -> Result<(String, u16, String), RuntimeError> {
     let trimmed = url.trim();
     if trimmed.starts_with("https://") {
         return Err(RuntimeError {
@@ -1125,9 +1199,7 @@ fn read_parsed_request_checked(stream: &TcpStream, max_body_bytes: usize) -> Rea
                 return ReadRequestOutcome::Timeout;
             }
             Err(_) => {
-                return ReadRequestOutcome::BadRequest(
-                    "Incomplete HTTP request body.".to_string(),
-                );
+                return ReadRequestOutcome::BadRequest("Incomplete HTTP request body.".to_string());
             }
         }
     }
@@ -1434,7 +1506,8 @@ mod tests {
         assert!(match_route(&segs, "/students/42").is_none());
         assert!(match_route(&parse_route_segments("/"), "/").is_some());
 
-        let (host, port, path) = parse_http_url("http://127.0.0.1:8080/api/items?a=1", 1, 1).unwrap();
+        let (host, port, path) =
+            parse_http_url("http://127.0.0.1:8080/api/items?a=1", 1, 1).unwrap();
         assert_eq!(host, "127.0.0.1");
         assert_eq!(port, 8080);
         assert_eq!(path, "/api/items?a=1");

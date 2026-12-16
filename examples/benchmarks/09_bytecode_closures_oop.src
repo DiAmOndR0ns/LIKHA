@@ -1,0 +1,30 @@
+# Workload 9: Bytecode compilation, closures, upvalues & OOP method dispatch
+class Counter:
+    fn init(self, step):
+        self.step = step
+        self.value = 0
+
+    fn tick(self):
+        self.value += self.step
+        return self.value
+
+class ScaledCounter(Counter):
+    fn init(self, step, factor):
+        super.init(step)
+        self.factor = factor
+
+    fn tick(self):
+        return super.tick() * self.factor
+
+fn closures_and_oop():
+    let c = ScaledCounter(2, 3)
+    let acc = 0
+    let i = 0
+    while i < 4000:
+        let delta = c.tick()
+        let f = fn(x): x + delta
+        acc += f(1)
+        i += 1
+    return acc
+
+print(closures_and_oop())

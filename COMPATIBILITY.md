@@ -1,4 +1,4 @@
-# Likha Execution Backends, Performance & Compatibility Guide (`v1.9.0`)
+# Likha Execution Backends, Performance & Compatibility Guide (`v2.1`)
 
 Likha provides **four execution targets** from one shared frontend (`lexer`, `parser`, `loader`, `sema`), designed for predictable cross-platform behavior across **Windows**, **Linux**, and **macOS**.
 
@@ -21,7 +21,8 @@ Likha provides **four execution targets** from one shared frontend (`lexer`, `pa
 | All 8 native modules (`database`, `http`, `crypto`, `logging`, `datetime`, `path`, `collections`, `testing`) | Full | Full | Full | Use `--emit exe` |
 | External packages (`likha add` / `likha.lock`) | Full | Full | Full (bundled) | Use `--emit exe` |
 | DAP interactive debugging (`likha dap`) | Full | — | — | — |
-| Relative speed (`examples/benchmark.src`) | 1.0x baseline | ~5–7x faster | ~5–7x faster (self-contained binary) | Native LLVM O2/O3 (numeric subset) |
+| Nested call depth limit (`MAX_CALL_DEPTH`) | 64 frames | 64 frames | 64 frames | Native stack |
+| Relative speed (`examples/benchmark.src`) | 1.0x baseline | ~5–9x faster | ~5–9x faster (self-contained binary) | Native LLVM O2/O3 (numeric subset) |
 
 ### When to Choose Each Backend
 - **Development & Debugging:** `likha run` (instant startup, supports `likha dap` breakpoints & stepping) or `likha run --vm`.

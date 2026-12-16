@@ -160,7 +160,10 @@ print("M5_STDLIB_OK")
     let mut machine = vm::Vm::with_writer(&mut vm_out);
     machine.run(&module).expect("vm failed");
 
-    assert_eq!(String::from_utf8(interp_out).unwrap().trim(), "M5_STDLIB_OK");
+    assert_eq!(
+        String::from_utf8(interp_out).unwrap().trim(),
+        "M5_STDLIB_OK"
+    );
     assert_eq!(String::from_utf8(vm_out).unwrap().trim(), "M5_STDLIB_OK");
 
     let _ = fs::remove_dir_all(&dir);
@@ -295,7 +298,10 @@ print("VERBS_OK")
         "client failed: {}",
         String::from_utf8_lossy(&client_out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&client_out.stdout).trim(), "VERBS_OK");
+    assert_eq!(
+        String::from_utf8_lossy(&client_out.stdout).trim(),
+        "VERBS_OK"
+    );
 
     let srv_out = child.wait_with_output().unwrap();
     assert!(

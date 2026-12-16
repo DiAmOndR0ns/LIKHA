@@ -1,0 +1,3 @@
+# Helper module for Workload 6 (text utilities)
+fn tag_label(prefix, n):
+    return upper(prefix) + ":" + str(n)

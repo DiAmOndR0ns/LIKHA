@@ -1,0 +1,5 @@
+[package]
+name = "task_validation"
+version = "1.0.0"
+entry = "src/lib.src"
+likha = ">=2.0.0"

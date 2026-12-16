@@ -1,0 +1,150 @@
+# SQLite persistence layer for the Student Management CLI application.
+# Uses parameterized queries, schema migrations, and atomic transactions.
+
+import database
+import collections
+import "models.src" as models
+import "validator.src" as validator
+
+class StudentStore:
+    fn init(self, db_uri):
+        self.db = database.connect(db_uri)
+        self.db.set_busy_timeout(5000)
+        self.db.migrate([
+            {
+                "version": 1,
+                "name": "create_students_table",
+                "sql": """
+                    CREATE TABLE IF NOT EXISTS students (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        course TEXT NOT NULL,
+                        year_level INTEGER NOT NULL,
+                        gpa REAL NOT NULL
+                    );
+                """,
+            },
+        ])
+
+    fn close(self):
+        if self.db.is_open():
+            self.db.close()
+
+    fn create(self, name, course, year_level, gpa):
+        let res = self.db.execute(
+            "INSERT INTO students (name, course, year_level, gpa) VALUES (?, ?, ?, ?)",
+            [name, course, year_level, gpa]
+        )
+        return self.find_by_id(res["last_insert_id"])
+
+    fn find_by_id(self, student_id):
+        let row = self.db.query_one(
+            "SELECT id, name, course, year_level, gpa FROM students WHERE id = ?",
+            [student_id]
+        )
+        if row == null:
+            return null
+        return models.from_row(row)
+
+    fn find_all(self):
+        let rows = self.db.query(
+            "SELECT id, name, course, year_level, gpa FROM students ORDER BY id ASC"
+        )
+        let out = []
+        for r in rows:
+            push(out, models.from_row(r))
+        return out
+
+    fn search_by_course(self, course):
+        let rows = self.db.query(
+            "SELECT id, name, course, year_level, gpa FROM students WHERE UPPER(course) = UPPER(?) ORDER BY gpa DESC, id ASC",
+            [course]
+        )
+        let out = []
+        for r in rows:
+            push(out, models.from_row(r))
+        return out
+
+    fn update(self, student_id, name, course, year_level, gpa):
+        let res = self.db.execute(
+            "UPDATE students SET name = ?, course = ?, year_level = ?, gpa = ? WHERE id = ?",
+            [name, course, year_level, gpa, student_id]
+        )
+        if res["changes"] == 0:
+            return null
+        return self.find_by_id(student_id)
+
+    fn delete(self, student_id):
+        let res = self.db.execute(
+            "DELETE FROM students WHERE id = ?",
+            [student_id]
+        )
+        return res["changes"] > 0
+
+    fn bulk_create(self, records):
+        self.db.begin()
+        let inserted = 0
+        try:
+            for idx in range(len(records)):
+                let rec = records[idx]
+                if type_of(rec) != "Dict":
+                    self.db.rollback()
+                    return {
+                        "ok": false,
+                        "error": "Batch row " + str(idx + 1) + " is not an object; transaction rolled back.",
+                    }
+                let r_name = null
+                let r_course = null
+                let r_year = null
+                let r_gpa = null
+                if "name" in rec:
+                    r_name = rec["name"]
+                if "course" in rec:
+                    r_course = rec["course"]
+                if "year_level" in rec:
+                    r_year = rec["year_level"]
+                if "gpa" in rec:
+                    r_gpa = rec["gpa"]
+
+                let checked = validator.validate_student_fields(r_name, r_course, r_year, r_gpa)
+                if !checked["ok"]:
+                    self.db.rollback()
+                    return {
+                        "ok": false,
+                        "error": "Batch row " + str(idx + 1) + " failed validation (" + checked["error"] + "); transaction rolled back.",
+                    }
+
+                self.db.execute(
+                    "INSERT INTO students (name, course, year_level, gpa) VALUES (?, ?, ?, ?)",
+                    [checked["name"], checked["course"], checked["year_level"], checked["gpa"]]
+                )
+                inserted += 1
+            self.db.commit()
+            return {"ok": true, "inserted": inserted}
+        catch err:
+            try:
+                self.db.rollback()
+            catch rb_err:
+                let _ignored = rb_err
+            return {"ok": false, "error": "Transaction failed and rolled back: " + str(err)}
+
+    fn stats(self):
+        let all = self.find_all()
+        let total = len(all)
+        let courses = []
+        let honors = 0
+        let gpa_sum = 0
+        for s in all:
+            push(courses, s.course)
+            gpa_sum += s.gpa
+            if s.gpa >= 3.5:
+                honors += 1
+        let avg_gpa = 0
+        if total > 0:
+            avg_gpa = gpa_sum / total
+        return {
+            "total": total,
+            "honors": honors,
+            "avg_gpa": avg_gpa,
+            "by_course": collections.counter(courses),
+        }

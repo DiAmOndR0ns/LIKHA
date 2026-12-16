@@ -52,7 +52,12 @@ struct FunctionCompiler {
 }
 
 impl FunctionCompiler {
-    fn new(name: impl Into<String>, arity: u16, is_script: bool, self_param: Option<String>) -> Self {
+    fn new(
+        name: impl Into<String>,
+        arity: u16,
+        is_script: bool,
+        self_param: Option<String>,
+    ) -> Self {
         Self {
             chunk: FunctionChunk::new(name, arity),
             locals: Vec::new(),
@@ -925,10 +930,7 @@ impl Compiler {
                             let frame_idx = self.frames.len() - 1;
                             if let Some(slot) = self.resolve_local(frame_idx, name) {
                                 let const_idx = self.add_constant(Constant::Number(n));
-                                self.emit(
-                                    Instruction::LoadLocalSubConst { slot, const_idx },
-                                    span,
-                                );
+                                self.emit(Instruction::LoadLocalSubConst { slot, const_idx }, span);
                                 return Ok(());
                             }
                         }

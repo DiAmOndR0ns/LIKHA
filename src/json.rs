@@ -199,7 +199,9 @@ impl JsonParser {
                         for _ in 0..4 {
                             match self.advance() {
                                 Some(h) if h.is_ascii_hexdigit() => hex.push(h),
-                                _ => return Err("Invalid \\uXXXX escape in JSON string.".to_string()),
+                                _ => {
+                                    return Err("Invalid \\uXXXX escape in JSON string.".to_string())
+                                }
                             }
                         }
                         let code = u32::from_str_radix(&hex, 16)

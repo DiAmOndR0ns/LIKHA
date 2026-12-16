@@ -22,8 +22,8 @@ const SHA256_K: [u32; 64] = [
 
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
@@ -39,12 +39,8 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     for block in padded.as_chunks::<64>().0 {
         for (i, word) in w.iter_mut().take(16).enumerate() {
             let off = i * 4;
-            *word = u32::from_be_bytes([
-                block[off],
-                block[off + 1],
-                block[off + 2],
-                block[off + 3],
-            ]);
+            *word =
+                u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -151,9 +147,12 @@ fn pbkdf2_hmac_sha256_32(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 
 }
 
 const DEFAULT_PBKDF2_ITERS: u32 = 10_000;
+const MIN_PBKDF2_ITERS: u32 = 10_000;
+const MAX_PBKDF2_ITERS: u32 = 1_000_000;
+const MIN_SALT_BYTES: usize = 16;
 
 pub fn hash_password(password: &str) -> String {
-    let salt = random_bytes(16);
+    let salt = random_bytes(MIN_SALT_BYTES);
     let dk = pbkdf2_hmac_sha256_32(password.as_bytes(), &salt, DEFAULT_PBKDF2_ITERS);
     format!(
         "lkh${}${}${}",
@@ -171,13 +170,13 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     let Ok(iters) = parts[1].parse::<u32>() else {
         return false;
     };
-    if iters == 0 || iters > 1_000_000 {
+    if !(MIN_PBKDF2_ITERS..=MAX_PBKDF2_ITERS).contains(&iters) {
         return false;
     }
     let (Some(salt), Some(expected)) = (from_hex(parts[2]), from_hex(parts[3])) else {
         return false;
     };
-    if expected.len() != 32 {
+    if salt.len() < MIN_SALT_BYTES || expected.len() != 32 {
         return false;
     }
     let actual = pbkdf2_hmac_sha256_32(password.as_bytes(), &salt, iters);
@@ -265,15 +264,21 @@ pub fn jwt_verify(
         return Err(err("expected 3 dot-separated segments."));
     }
 
-    let header_bytes = base64url_decode(parts[0]).ok_or_else(|| err("invalid header base64url."))?;
+    let header_bytes =
+        base64url_decode(parts[0]).ok_or_else(|| err("invalid header base64url."))?;
     let header_str =
         std::str::from_utf8(&header_bytes).map_err(|_| err("header is not valid UTF-8."))?;
     let header_val = json::parse(header_str).map_err(|_| err("header is not valid JSON."))?;
     let is_hs256 = match &header_val {
-        Value::Dict(d) => d
-            .borrow()
-            .iter()
-            .any(|(k, v)| k == "alg" && *v == Value::String("HS256".to_string())),
+        Value::Dict(d) => {
+            let borrowed = d.borrow();
+            let alg_entries: Vec<&Value> = borrowed
+                .iter()
+                .filter(|(k, _)| k == "alg")
+                .map(|(_, v)| v)
+                .collect();
+            alg_entries.len() == 1 && *alg_entries[0] == Value::String("HS256".to_string())
+        }
         _ => false,
     };
     if !is_hs256 {
@@ -294,7 +299,10 @@ pub fn jwt_verify(
         std::str::from_utf8(&payload_bytes).map_err(|_| err("payload is not valid UTF-8."))?;
     let payload_val = json::parse(payload_str).map_err(|_| err("payload is not valid JSON."))?;
 
-    if let Value::Dict(d) = &payload_val {
+    let Value::Dict(d) = &payload_val else {
+        return Err(err("payload must be a JSON object."));
+    };
+    {
         let now = unix_timestamp_secs() as f64;
         let borrowed = d.borrow();
         if let Some((_, exp_val)) = borrowed.iter().find(|(k, _)| k == "exp") {
@@ -328,19 +336,28 @@ static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub fn random_bytes(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
+    let pid = std::process::id();
     while out.len() < len {
-        let state = RandomState::new();
-        let mut h = state.build_hasher();
+        // Combine 4 independent OS-seeded RandomState instances (256 bits of per-block
+        // entropy) with monotonic counter, timestamp, and PID, then whiten with SHA-256.
+        let mut seed_buf = Vec::with_capacity(60);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let ctr = RNG_COUNTER.fetch_add(1, Ordering::Relaxed);
-        h.write_u128(nanos);
-        h.write_u64(ctr);
-        h.write_u32(std::process::id());
-        let seed = h.finish().to_le_bytes();
-        let block = sha256_bytes(&seed);
+        for lane in 0u64..4 {
+            let state = RandomState::new();
+            let mut h = state.build_hasher();
+            let ctr = RNG_COUNTER.fetch_add(1, Ordering::Relaxed);
+            h.write_u128(nanos);
+            h.write_u64(ctr);
+            h.write_u64(lane);
+            h.write_u32(pid);
+            seed_buf.extend_from_slice(&h.finish().to_le_bytes());
+        }
+        seed_buf.extend_from_slice(&nanos.to_le_bytes());
+        seed_buf.extend_from_slice(&pid.to_le_bytes());
+        let block = sha256_bytes(&seed_buf);
         let take = (len - out.len()).min(block.len());
         out.extend_from_slice(&block[..take]);
     }
@@ -402,16 +419,13 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-const B64URL_TABLE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const B64URL_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 pub fn base64url_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
     let mut i = 0;
     while i + 3 <= input.len() {
-        let n = ((input[i] as u32) << 16)
-            | ((input[i + 1] as u32) << 8)
-            | (input[i + 2] as u32);
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
         out.push(B64URL_TABLE[((n >> 18) & 63) as usize] as char);
         out.push(B64URL_TABLE[((n >> 12) & 63) as usize] as char);
         out.push(B64URL_TABLE[((n >> 6) & 63) as usize] as char);
@@ -434,6 +448,9 @@ pub fn base64url_encode(input: &[u8]) -> String {
 
 pub fn base64url_decode(input: &str) -> Option<Vec<u8>> {
     let bytes = input.trim_end_matches('=').as_bytes();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
     let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
     let mut buf: u32 = 0;
     let mut bits: u32 = 0;

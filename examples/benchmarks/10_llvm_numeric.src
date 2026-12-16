@@ -1,0 +1,18 @@
+# Workload 10: LLVM-compatible numeric loop, recursion, range & intrinsics
+fn sum_squares(limit):
+    let total = 0
+    for i in range(1, limit):
+        total = total + i * i
+    return total
+
+fn bounded_step(a, b):
+    return max(abs(a - b), min(a, b))
+
+fn main():
+    let s = sum_squares(5000)
+    let b = bounded_step(120, 45)
+    let same = "likha" == "likha"
+    if same:
+        print(s + b + len("likha"))
+
+main()

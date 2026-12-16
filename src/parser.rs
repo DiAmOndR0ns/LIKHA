@@ -33,10 +33,18 @@ enum Precedence {
     Call = 8,       // fn(...) target[...]
 }
 
+/// Maximum expression nesting depth allowed by the parser to prevent stack overflow.
+pub const MAX_EXPR_DEPTH: usize = 64;
+/// Maximum indented block nesting depth allowed by the parser to prevent stack overflow.
+pub const MAX_BLOCK_DEPTH: usize = 64;
+const MAX_PARSE_ERRORS: usize = 100;
+
 pub struct Parser {
     tokens: Vec<Token>,
     current: usize,
     errors: Vec<ParseError>,
+    expr_depth: usize,
+    block_depth: usize,
 }
 
 impl Parser {
@@ -45,6 +53,8 @@ impl Parser {
             tokens,
             current: 0,
             errors: Vec::new(),
+            expr_depth: 0,
+            block_depth: 0,
         }
     }
 
@@ -52,7 +62,8 @@ impl Parser {
         let mut statements = Vec::new();
         self.skip_newlines();
 
-        while !self.is_at_end() {
+        while !self.is_at_end() && self.errors.len() < MAX_PARSE_ERRORS {
+            let before = self.current;
             match self.parse_statement() {
                 Ok(stmt) => statements.push(stmt),
                 Err(error) => {
@@ -61,6 +72,9 @@ impl Parser {
                 }
             }
             self.skip_newlines();
+            if self.current == before && !self.is_at_end() {
+                self.advance();
+            }
         }
 
         if self.errors.is_empty() {
@@ -91,7 +105,9 @@ impl Parser {
             TokenKind::Elif => {
                 Err(self.error_at(&token, "Unexpected 'elif' without a matching 'if'."))
             }
-            TokenKind::Else => Err(self.error_at(&token, "Unexpected 'else' without a matching 'if'.")),
+            TokenKind::Else => {
+                Err(self.error_at(&token, "Unexpected 'else' without a matching 'if'."))
+            }
             TokenKind::Catch => {
                 Err(self.error_at(&token, "Unexpected 'catch' without a matching 'try'."))
             }
@@ -111,7 +127,10 @@ impl Parser {
         let kw = self.advance().clone();
         if self.check(&TokenKind::LeftParen) {
             let names = self.parse_destructure_names()?;
-            self.expect(&TokenKind::Equal, "Expected '=' after destructuring pattern.")?;
+            self.expect(
+                &TokenKind::Equal,
+                "Expected '=' after destructuring pattern.",
+            )?;
             let value = self.parse_expression(Precedence::None)?;
             self.expect_statement_end("Expected newline after variable declaration.")?;
             return Ok(Stmt::new(
@@ -128,19 +147,29 @@ impl Parser {
     }
 
     fn parse_destructure_names(&mut self) -> Result<Vec<String>, ParseError> {
-        self.expect(&TokenKind::LeftParen, "Expected '(' to start destructuring pattern.")?;
+        self.expect(
+            &TokenKind::LeftParen,
+            "Expected '(' to start destructuring pattern.",
+        )?;
         let mut names = Vec::new();
         if self.check(&TokenKind::RightParen) {
             let tok = self.peek().clone();
-            return Err(self.error_at(&tok, "Destructuring pattern must contain at least one variable."));
+            return Err(self.error_at(
+                &tok,
+                "Destructuring pattern must contain at least one variable.",
+            ));
         }
         loop {
             let name_tok = self.peek().clone();
-            let name = self.expect_identifier("Expected variable name in destructuring pattern.")?;
+            let name =
+                self.expect_identifier("Expected variable name in destructuring pattern.")?;
             if names.contains(&name) {
                 return Err(self.error_at(
                     &name_tok,
-                    &format!("Duplicate variable name '{}' in destructuring pattern.", name),
+                    &format!(
+                        "Duplicate variable name '{}' in destructuring pattern.",
+                        name
+                    ),
                 ));
             }
             names.push(name);
@@ -153,7 +182,10 @@ impl Parser {
                 break;
             }
         }
-        self.expect(&TokenKind::RightParen, "Expected ')' after destructuring pattern.")?;
+        self.expect(
+            &TokenKind::RightParen,
+            "Expected ')' after destructuring pattern.",
+        )?;
         Ok(names)
     }
 
@@ -406,7 +438,10 @@ impl Parser {
         let superclass = if self.check(&TokenKind::LeftParen) {
             self.advance();
             let parent = self.expect_identifier("Expected superclass name inside '(...)'.")?;
-            self.expect(&TokenKind::RightParen, "Expected ')' after superclass name.")?;
+            self.expect(
+                &TokenKind::RightParen,
+                "Expected ')' after superclass name.",
+            )?;
             Some(parent)
         } else {
             None
@@ -423,9 +458,10 @@ impl Parser {
         while !self.check(&TokenKind::Dedent) && !self.is_at_end() {
             if !self.check(&TokenKind::Fn) {
                 let bad = self.peek().clone();
-                self.errors.push(
-                    self.error_at(&bad, "Expected method declaration ('fn ...') inside class body."),
-                );
+                self.errors.push(self.error_at(
+                    &bad,
+                    "Expected method declaration ('fn ...') inside class body.",
+                ));
                 self.synchronize(true);
                 self.skip_newlines();
                 continue;
@@ -550,15 +586,35 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, ParseError> {
-        self.expect(&TokenKind::Colon, "Expected ':' before block.")?;
+        let colon = self.expect(&TokenKind::Colon, "Expected ':' before block.")?;
+        if self.block_depth >= MAX_BLOCK_DEPTH {
+            return Err(self.error_at(
+                &colon,
+                &format!(
+                    "Maximum block nesting depth ({}) exceeded.",
+                    MAX_BLOCK_DEPTH
+                ),
+            ));
+        }
         self.expect(&TokenKind::Newline, "Expected newline after ':'.")?;
         let indent_token = self.expect(&TokenKind::Indent, "Expected an indented block.")?;
 
+        self.block_depth += 1;
+        let result = self.parse_block_body(&indent_token);
+        self.block_depth -= 1;
+        result
+    }
+
+    fn parse_block_body(&mut self, indent_token: &Token) -> Result<Vec<Stmt>, ParseError> {
         let mut statements = Vec::new();
         let errors_before = self.errors.len();
         self.skip_newlines();
 
-        while !self.check(&TokenKind::Dedent) && !self.is_at_end() {
+        while !self.check(&TokenKind::Dedent)
+            && !self.is_at_end()
+            && self.errors.len() < MAX_PARSE_ERRORS
+        {
+            let before = self.current;
             match self.parse_statement() {
                 Ok(stmt) => statements.push(stmt),
                 Err(error) => {
@@ -567,13 +623,16 @@ impl Parser {
                 }
             }
             self.skip_newlines();
+            if self.current == before && !self.check(&TokenKind::Dedent) && !self.is_at_end() {
+                self.advance();
+            }
         }
 
         self.expect(&TokenKind::Dedent, "Expected end of indented block.")?;
 
         if statements.is_empty() && self.errors.len() == errors_before {
             return Err(self.error_at(
-                &indent_token,
+                indent_token,
                 "Expected at least one statement inside block.",
             ));
         }
@@ -584,6 +643,23 @@ impl Parser {
     // --- Pratt expression parser ---
 
     fn parse_expression(&mut self, min_precedence: Precedence) -> Result<Expr, ParseError> {
+        if self.expr_depth >= MAX_EXPR_DEPTH {
+            let token = self.peek().clone();
+            return Err(self.error_at(
+                &token,
+                &format!(
+                    "Maximum expression nesting depth ({}) exceeded.",
+                    MAX_EXPR_DEPTH
+                ),
+            ));
+        }
+        self.expr_depth += 1;
+        let result = self.parse_expression_inner(min_precedence);
+        self.expr_depth -= 1;
+        result
+    }
+
+    fn parse_expression_inner(&mut self, min_precedence: Precedence) -> Result<Expr, ParseError> {
         let mut left = self.parse_prefix()?;
 
         while self.current_precedence() > min_precedence {
@@ -647,7 +723,8 @@ impl Parser {
             TokenKind::Super => {
                 self.advance();
                 self.expect(&TokenKind::Dot, "Expected '.' after 'super'.")?;
-                let method = self.expect_identifier("Expected superclass method name after 'super.'.")?;
+                let method =
+                    self.expect_identifier("Expected superclass method name after 'super.'.")?;
                 Ok(Expr::new(
                     ExprKind::SuperProp { method },
                     token.line,
@@ -732,8 +809,15 @@ impl Parser {
                         }
                     }
                 }
-                self.expect(&TokenKind::RightBracket, "Expected ']' after list elements.")?;
-                Ok(Expr::new(ExprKind::List(elements), token.line, token.column))
+                self.expect(
+                    &TokenKind::RightBracket,
+                    "Expected ']' after list elements.",
+                )?;
+                Ok(Expr::new(
+                    ExprKind::List(elements),
+                    token.line,
+                    token.column,
+                ))
             }
             TokenKind::LeftBrace => {
                 self.advance();
@@ -754,7 +838,10 @@ impl Parser {
                         }
                     }
                 }
-                self.expect(&TokenKind::RightBrace, "Expected '}' after dictionary entries.")?;
+                self.expect(
+                    &TokenKind::RightBrace,
+                    "Expected '}' after dictionary entries.",
+                )?;
                 Ok(Expr::new(ExprKind::Dict(entries), token.line, token.column))
             }
             TokenKind::Fn => {
@@ -779,8 +866,14 @@ impl Parser {
                         }
                     }
                 }
-                self.expect(&TokenKind::RightParen, "Expected ')' after lambda parameters.")?;
-                self.expect(&TokenKind::Colon, "Expected ':' before lambda body expression.")?;
+                self.expect(
+                    &TokenKind::RightParen,
+                    "Expected ')' after lambda parameters.",
+                )?;
+                self.expect(
+                    &TokenKind::Colon,
+                    "Expected ':' before lambda body expression.",
+                )?;
                 let body = self.parse_expression(Precedence::None)?;
                 Ok(Expr::new(
                     ExprKind::Lambda {
@@ -1056,7 +1149,9 @@ mod tests {
 
     fn parse_errors(source: &str) -> Vec<ParseError> {
         let tokens = Lexer::new(source).scan_tokens().expect("lex failed");
-        Parser::new(tokens).parse().expect_err("expected parse errors")
+        Parser::new(tokens)
+            .parse()
+            .expect_err("expected parse errors")
     }
 
     fn parse_single_expr(source: &str) -> Expr {
@@ -1112,7 +1207,13 @@ mod tests {
             ExprKind::Binary { left, op, right } => {
                 assert_eq!(op, BinaryOp::Mul);
                 assert_eq!(right.kind, ExprKind::Literal(Literal::Number(3.0)));
-                assert!(matches!(left.kind, ExprKind::Binary { op: BinaryOp::Add, .. }));
+                assert!(matches!(
+                    left.kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::Add,
+                        ..
+                    }
+                ));
             }
             other => panic!("expected Mul, got {:?}", other),
         }
@@ -1123,7 +1224,13 @@ mod tests {
             ExprKind::Binary { left, op, right } => {
                 assert_eq!(op, BinaryOp::EqualEqual);
                 assert_eq!(right.kind, ExprKind::Literal(Literal::Bool(true)));
-                assert!(matches!(left.kind, ExprKind::Binary { op: BinaryOp::Less, .. }));
+                assert!(matches!(
+                    left.kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::Less,
+                        ..
+                    }
+                ));
             }
             other => panic!("expected EqualEqual, got {:?}", other),
         }
@@ -1202,7 +1309,10 @@ fn add(a, b):
         let program = parse(src);
         assert_eq!(program.statements.len(), 6);
         assert!(matches!(program.statements[0].kind, StmtKind::Let { .. }));
-        assert!(matches!(program.statements[1].kind, StmtKind::Assign { .. }));
+        assert!(matches!(
+            program.statements[1].kind,
+            StmtKind::Assign { .. }
+        ));
         assert!(matches!(program.statements[2].kind, StmtKind::Print { .. }));
         assert!(matches!(
             program.statements[3].kind,
@@ -1230,15 +1340,23 @@ fn add(a, b):
         assert!(errs[1].message.contains("Expected ')'"));
 
         let orphan_else = parse_errors("else:\n    print(1)\n");
-        assert!(orphan_else.iter().any(|e| e.message.contains("Unexpected 'else'")));
+        assert!(orphan_else
+            .iter()
+            .any(|e| e.message.contains("Unexpected 'else'")));
 
         let missing_block = parse_errors("if true:\nprint(1)\n");
-        assert!(missing_block.iter().any(|e| e.message.contains("indented block")));
+        assert!(missing_block
+            .iter()
+            .any(|e| e.message.contains("indented block")));
 
         let dup_param = parse_errors("fn bad(a, a):\n    print(a)\n");
-        assert!(dup_param.iter().any(|e| e.message.contains("Duplicate parameter")));
+        assert!(dup_param
+            .iter()
+            .any(|e| e.message.contains("Duplicate parameter")));
 
         let bad_assign = parse_errors("1 = 2\n");
-        assert!(bad_assign.iter().any(|e| e.message.contains("Invalid assignment target")));
+        assert!(bad_assign
+            .iter()
+            .any(|e| e.message.contains("Invalid assignment target")));
     }
 }

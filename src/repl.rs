@@ -59,7 +59,10 @@ pub fn run_repl<R: BufRead, W: Write, E: Write>(
                 ":exit" | ":quit" => break,
                 ":help" => {
                     writeln!(interp.output_mut(), "REPL commands:")?;
-                    writeln!(interp.output_mut(), "  :help          Show this help message")?;
+                    writeln!(
+                        interp.output_mut(),
+                        "  :help          Show this help message"
+                    )?;
                     writeln!(
                         interp.output_mut(),
                         "  :reset         Clear all variables and functions"
@@ -126,7 +129,11 @@ fn eval_buffer<W: Write, E: Write>(
         Ok(tokens) => tokens,
         Err(errors) => {
             for error in &errors {
-                writeln!(err_out, "{}", format_lex_error(source, Some("<repl>"), error))?;
+                writeln!(
+                    err_out,
+                    "{}",
+                    format_lex_error(source, Some("<repl>"), error)
+                )?;
             }
             return Ok(());
         }

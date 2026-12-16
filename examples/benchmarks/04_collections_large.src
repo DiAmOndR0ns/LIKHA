@@ -1,0 +1,17 @@
+# Workload 4: Large arrays and collections stdlib operations
+import collections
+
+fn collections_work():
+    let nums = []
+    let i = 2000
+    while i > 0:
+        push(nums, (i * 37) % 251)
+        i -= 1
+    let sorted = collections.sort(nums)
+    let uniq = collections.unique(sorted)
+    let counts = collections.counter(nums)
+    let chunks = collections.chunk(uniq, 16)
+    let inter = collections.set_intersect(uniq, range(0, 100))
+    return len(sorted) + len(uniq) + len(keys(counts)) + len(chunks) + len(inter)
+
+print(collections_work())

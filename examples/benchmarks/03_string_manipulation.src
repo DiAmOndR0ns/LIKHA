@@ -1,0 +1,13 @@
+# Workload 3: String manipulation (concat, split, join, replace, case, slice)
+fn string_work():
+    let buf = ""
+    let i = 0
+    while i < 5000:
+        buf += "likha,"
+        i += 1
+    let parts = split(buf, ",")
+    let joined = join(slice(parts, 0, 1000), "-")
+    let transformed = upper(replace(joined, "likha", "v21"))
+    return len(transformed)
+
+print(string_work())

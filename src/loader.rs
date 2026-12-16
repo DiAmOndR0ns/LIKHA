@@ -64,7 +64,12 @@ pub fn load_file_with_imports(entry_path: &Path) -> Result<(String, Program), Lo
     let mut all_stmts = state.hoisted_defs;
     all_stmts.extend(body_stmts);
 
-    Ok((source, Program { statements: all_stmts }))
+    Ok((
+        source,
+        Program {
+            statements: all_stmts,
+        },
+    ))
 }
 
 /// Resolves any `import "..."` statements inside an already-parsed `Program` relative to `base_dir`.
@@ -121,7 +126,10 @@ fn resolve_stmts(
                 } else {
                     let pkg_entry = package::resolve_installed_package_entry(base_dir, &path)
                         .map_err(|msg| LoadError {
-                            message: format!("[line {}, column {}] {}", stmt.line, stmt.column, msg),
+                            message: format!(
+                                "[line {}, column {}] {}",
+                                stmt.line, stmt.column, msg
+                            ),
                         })?;
                     let Some(target_path) = pkg_entry else {
                         return Err(LoadError {
@@ -238,7 +246,12 @@ fn load_isolated_module(
         existing.clone()
     } else {
         let mod_source = read_module_file(target_path, raw_path, line, column)?;
-        let mod_program = parse_source(&mod_source, target_path)?;
+        let mod_program = parse_source(&mod_source, target_path).map_err(|err| LoadError {
+            message: format!(
+                "[line {}, column {}] In imported module '{}': {}",
+                line, column, raw_path, err.message
+            ),
+        })?;
         let mod_dir = target_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -251,7 +264,14 @@ fn load_isolated_module(
 
         state.stack.push(canonical.clone());
         let mut mod_body = Vec::new();
-        resolve_stmts(mod_program.statements, mod_dir, state, &mut mod_body)?;
+        resolve_stmts(mod_program.statements, mod_dir, state, &mut mod_body).map_err(|err| {
+            LoadError {
+                message: format!(
+                    "[line {}, column {}] In imported module '{}': {}",
+                    line, column, raw_path, err.message
+                ),
+            }
+        })?;
         state.stack.pop();
 
         let export_names = collect_export_names(&mod_body);
@@ -327,7 +347,8 @@ fn load_isolated_module(
 fn collect_export_names(stmts: &[Stmt]) -> Vec<String> {
     let mut names = Vec::new();
     let mut push_unique = |name: &str| {
-        if !name.starts_with("__likha_") && !names.iter().any(|existing: &String| existing == name) {
+        if !name.starts_with("__likha_") && !names.iter().any(|existing: &String| existing == name)
+        {
             names.push(name.to_string());
         }
     };

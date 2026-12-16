@@ -91,9 +91,7 @@ impl Comparator {
             Comparator::Gt(req) => v > req,
             Comparator::Lte(req) => v <= req,
             Comparator::Lt(req) => v < req,
-            Comparator::Tilde(req) => {
-                v >= req && v.major == req.major && v.minor == req.minor
-            }
+            Comparator::Tilde(req) => v >= req && v.major == req.major && v.minor == req.minor,
             Comparator::Caret(req) => {
                 if v < req {
                     return false;
@@ -241,8 +239,13 @@ pub fn compute_package_checksum(pkg_dir: &Path) -> Result<String, String> {
     let mut payload = Vec::new();
     for rel in files {
         let full = pkg_dir.join(&rel);
-        let raw = fs::read(&full)
-            .map_err(|e| format!("Could not read '{}' for integrity check: {}", full.display(), e))?;
+        let raw = fs::read(&full).map_err(|e| {
+            format!(
+                "Could not read '{}' for integrity check: {}",
+                full.display(),
+                e
+            )
+        })?;
         let normalized = normalize_crlf_bytes(&raw);
         let rel_key = rel.to_string_lossy().replace('\\', "/");
         payload.extend_from_slice(rel_key.as_bytes());
@@ -400,7 +403,10 @@ impl Lockfile {
         for pkg in &sorted {
             out.push_str("\n[[package]]\n");
             out.push_str(&format!("name = \"{}\"\n", escape_lock_str(&pkg.name)));
-            out.push_str(&format!("version = \"{}\"\n", escape_lock_str(&pkg.version)));
+            out.push_str(&format!(
+                "version = \"{}\"\n",
+                escape_lock_str(&pkg.version)
+            ));
             out.push_str(&format!("source = \"{}\"\n", escape_lock_str(&pkg.source)));
             out.push_str(&format!("entry = \"{}\"\n", escape_lock_str(&pkg.entry)));
             out.push_str(&format!(
@@ -599,8 +605,13 @@ pub fn install_dependencies(
     project_dir: &Path,
     opts: &InstallOptions,
 ) -> Result<InstallSummary, String> {
-    let manifest = ProjectManifest::load_from_dir(project_dir)?
-        .ok_or_else(|| format!("No '{}' found in '{}'.", MANIFEST_FILE, project_dir.display()))?;
+    let manifest = ProjectManifest::load_from_dir(project_dir)?.ok_or_else(|| {
+        format!(
+            "No '{}' found in '{}'.",
+            MANIFEST_FILE,
+            project_dir.display()
+        )
+    })?;
 
     let existing_lock = Lockfile::load(project_dir)?;
     if opts.frozen && existing_lock.is_none() && !manifest.dependencies.is_empty() {
@@ -686,7 +697,10 @@ pub fn install_dependencies(
         let cache_dir = package_cache_root()
             .join(&pkg.name)
             .join(pkg.version.to_string());
-        if !cache_dir.exists() || opts.update_all || opts.update_target.as_deref() == Some(&pkg.name) {
+        if !cache_dir.exists()
+            || opts.update_all
+            || opts.update_target.as_deref() == Some(&pkg.name)
+        {
             copy_package_tree(&pkg.source_dir, &cache_dir)?;
         }
 
@@ -766,8 +780,7 @@ fn resolve_recursive(
         .or_default()
         .push((requester_name.to_string(), req.clone()));
 
-    let should_refresh =
-        opts.update_all || opts.update_target.as_deref() == Some(dep_name);
+    let should_refresh = opts.update_all || opts.update_target.as_deref() == Some(dep_name);
 
     // If already resolved in this pass, verify compatibility against the new constraint.
     if let Some(existing) = resolved.get(dep_name) {
@@ -866,11 +879,7 @@ fn resolve_recursive(
     };
 
     // Validate package compatibility with current Likha runtime version.
-    check_likha_compatibility(
-        pkg_manifest.likha_version.as_deref(),
-        dep_name,
-        pkg_version,
-    )?;
+    check_likha_compatibility(pkg_manifest.likha_version.as_deref(), dep_name, pkg_version)?;
 
     // Ensure package entry file exists.
     let entry_file = pkg_dir.join(&pkg_manifest.entry);
@@ -943,7 +952,10 @@ fn find_highest_matching_version(
     let mut candidates: Vec<(SemVer, PathBuf)> = Vec::new();
     let mut seen_versions = HashSet::new();
 
-    for base in [registry_root.join(pkg_name), package_cache_root().join(pkg_name)] {
+    for base in [
+        registry_root.join(pkg_name),
+        package_cache_root().join(pkg_name),
+    ] {
         if !base.is_dir() {
             continue;
         }
@@ -1001,8 +1013,13 @@ pub fn add_dependency(
     path_opt: Option<&str>,
     registry_override: Option<PathBuf>,
 ) -> Result<(String, InstallSummary), String> {
-    let mut manifest = ProjectManifest::load_from_dir(project_dir)?
-        .ok_or_else(|| format!("No '{}' found in '{}'.", MANIFEST_FILE, project_dir.display()))?;
+    let mut manifest = ProjectManifest::load_from_dir(project_dir)?.ok_or_else(|| {
+        format!(
+            "No '{}' found in '{}'.",
+            MANIFEST_FILE,
+            project_dir.display()
+        )
+    })?;
     let original_deps = manifest.dependencies.clone();
 
     let (dep_name, explicit_ver) = match pkg_arg {
@@ -1015,7 +1032,10 @@ pub fn add_dependency(
         }
         None => {
             let Some(p) = path_opt else {
-                return Err("Usage: likha add <package>[@<version>] [--path <dir>] [--registry <dir>]".to_string());
+                return Err(
+                    "Usage: likha add <package>[@<version>] [--path <dir>] [--registry <dir>]"
+                        .to_string(),
+                );
             };
             let target = if Path::new(p).is_absolute() {
                 PathBuf::from(p)
@@ -1085,8 +1105,13 @@ pub fn add_dependency(
 
 /// Removes a dependency from `likha.toml`, prunes unused installed packages, and updates `likha.lock`.
 pub fn remove_dependency(project_dir: &Path, pkg_name: &str) -> Result<InstallSummary, String> {
-    let mut manifest = ProjectManifest::load_from_dir(project_dir)?
-        .ok_or_else(|| format!("No '{}' found in '{}'.", MANIFEST_FILE, project_dir.display()))?;
+    let mut manifest = ProjectManifest::load_from_dir(project_dir)?.ok_or_else(|| {
+        format!(
+            "No '{}' found in '{}'.",
+            MANIFEST_FILE,
+            project_dir.display()
+        )
+    })?;
 
     if !manifest.remove_dependency(pkg_name) {
         return Err(format!(
@@ -1110,7 +1135,10 @@ pub fn resolve_installed_package_entry(
     module_name: &str,
 ) -> Result<Option<PathBuf>, String> {
     let mut cur = if from_dir.is_file() {
-        from_dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
+        from_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
     } else {
         from_dir.to_path_buf()
     };
@@ -1153,7 +1181,7 @@ pub fn resolve_installed_package_entry(
                     ));
                 }
 
-                // Fallback: if listed in likha.lock and present in local cache, resolve from cache.
+                // Fallback 1: if listed in likha.lock and present in local cache, resolve from cache.
                 if let Some(ref l) = lock {
                     if let Some(lp) = l.find(cand) {
                         let cached = package_cache_root().join(cand).join(&lp.version);
@@ -1162,6 +1190,29 @@ pub fn resolve_installed_package_entry(
                             let entry_path = cached.join(&lp.entry);
                             if entry_path.is_file() {
                                 return Ok(Some(entry_path));
+                            }
+                        }
+                    }
+                }
+
+                // Fallback 2: local `{ path = "..." }` dependency declared in `likha.toml`
+                // (enables zero-friction IDE/LSP & dev usage even before running `likha install`).
+                if let Some(manifest) = ProjectManifest::load_from_dir(&current).ok().flatten() {
+                    if let Some((_, dep)) =
+                        manifest.dependencies.iter().find(|(name, _)| name == cand)
+                    {
+                        if let Some(ref rel_path) = dep.path {
+                            let dep_dir = if Path::new(rel_path).is_absolute() {
+                                PathBuf::from(rel_path)
+                            } else {
+                                current.join(rel_path)
+                            };
+                            if dep_dir.is_dir() {
+                                let entry_rel = manifest_entry_or_default(&dep_dir);
+                                let entry_path = dep_dir.join(&entry_rel);
+                                if entry_path.is_file() {
+                                    return Ok(Some(entry_path));
+                                }
                             }
                         }
                     }

@@ -1,0 +1,68 @@
+# JSON file persistence & Markdown export for the CLI Task Manager.
+
+import "models.src" as models
+
+fn load_board(store_path):
+    if !file_exists(store_path):
+        return {"ok": true, "board": models.TaskBoard([], 1), "recovered": false}
+
+    let raw = ""
+    try:
+        raw = read_file(store_path)
+    catch err:
+        return {"ok": false, "error": "Failed to read store '" + store_path + "': " + str(err)}
+
+    if len(trim(raw)) == 0:
+        return {"ok": true, "board": models.TaskBoard([], 1), "recovered": false}
+
+    try:
+        let parsed = json_parse(raw)
+        if type_of(parsed) != "Dict" or !("tasks" in parsed):
+            return {"ok": false, "error": "Corrupt task store: root JSON object must contain 'tasks'."}
+
+        let items = parsed["tasks"]
+        let tasks = []
+        let max_id = 0
+        for rec in items:
+            let t = models.task_from_dict(rec)
+            if t.id > max_id:
+                max_id = t.id
+            push(tasks, t)
+
+        let next_id = max_id + 1
+        if "next_id" in parsed and parsed["next_id"] > next_id:
+            next_id = parsed["next_id"]
+
+        return {"ok": true, "board": models.TaskBoard(tasks, next_id), "recovered": false}
+    catch err:
+        return {"ok": false, "error": "Corrupt JSON in '" + store_path + "': " + str(err)}
+
+fn save_board(store_path, board):
+    try:
+        let payload = json_stringify(board.to_payload())
+        write_file(store_path, payload)
+        return {"ok": true}
+    catch err:
+        return {"ok": false, "error": "Failed to save store '" + store_path + "': " + str(err)}
+
+fn export_markdown(board, out_path):
+    let lines = ["# Task Manager Report", ""]
+    let summary = board.stats()
+    push(
+        lines,
+        "Total: "
+            + str(summary["total"])
+            + " | Completed: "
+            + str(summary["completed"])
+            + " | Pending: "
+            + str(summary["pending"])
+    )
+    push(lines, "")
+    for t in board.tasks:
+        push(lines, "- " + t.summary())
+    let body = join(lines, "\n") + "\n"
+    try:
+        write_file(out_path, body)
+        return {"ok": true, "count": len(board.tasks)}
+    catch err:
+        return {"ok": false, "error": "Failed to export report to '" + out_path + "': " + str(err)}

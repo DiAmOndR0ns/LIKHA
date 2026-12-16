@@ -285,12 +285,11 @@ impl DatabaseHandle {
     pub fn rollback(&self, line: usize, column: usize) -> Result<(), RuntimeError> {
         let guard = self.conn.borrow();
         let conn = require_open(&guard, line, column)?;
-        conn.execute_batch("ROLLBACK;")
-            .map_err(|err| RuntimeError {
-                message: format!("Database rollback error: {}", err),
-                line,
-                column,
-            })
+        conn.execute_batch("ROLLBACK;").map_err(|err| RuntimeError {
+            message: format!("Database rollback error: {}", err),
+            line,
+            column,
+        })
     }
 
     /// Runs ordered, idempotent schema migrations inside transactions and records them
@@ -331,7 +330,11 @@ impl DatabaseHandle {
                 });
             };
             let borrowed = d.borrow();
-            let version = match borrowed.iter().find(|(k, _)| k == "version").map(|(_, v)| v) {
+            let version = match borrowed
+                .iter()
+                .find(|(k, _)| k == "version")
+                .map(|(_, v)| v)
+            {
                 Some(Value::Number(n)) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 => {
                     *n as i64
                 }
@@ -584,7 +587,9 @@ mod tests {
             .expect("insert failed");
         if let Value::Dict(d) = ins {
             let borrowed = d.borrow();
-            assert!(borrowed.iter().any(|(k, v)| k == "changes" && *v == Value::Number(1.0)));
+            assert!(borrowed
+                .iter()
+                .any(|(k, v)| k == "changes" && *v == Value::Number(1.0)));
             assert!(borrowed
                 .iter()
                 .any(|(k, v)| k == "last_insert_id" && *v == Value::Number(1.0)));

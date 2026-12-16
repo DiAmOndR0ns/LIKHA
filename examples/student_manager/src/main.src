@@ -1,0 +1,186 @@
+# Likha v2.1 Real-World App #2 — Database-Driven Student Management CLI
+# Run from examples/student_manager:
+#   likha run -- add "Ana Cruz" BSCS 2 3.85
+#   likha run -- list
+#   likha run -- search BSCS
+#   likha run -- stats
+
+import collections
+import "repository.src" as repo_mod
+import "validator.src" as validator
+
+fn print_help():
+    print("Likha Student Management CLI (SQLite)")
+    print("Commands:")
+    print("  add <name> <course> <year> <gpa>            Add a student")
+    print("  list                                        List all students")
+    print("  get <id>                                    Fetch one student by ID")
+    print("  search <course>                             Filter students by course")
+    print("  update <id> <name> <course> <year> <gpa>    Update a student")
+    print("  delete <id>                                 Delete a student")
+    print("  bulk-import <file.json>                     Atomically import a JSON array")
+    print("  stats                                       Show enrollment statistics")
+    print("  export <file.json>                          Export students to JSON")
+
+fn main():
+    let cli = args()
+    if len(cli) == 0 or cli[0] == "help" or cli[0] == "--help":
+        print_help()
+        return null
+
+    let db_uri = env_get("LIKHA_STUDENT_MANAGER_DB")
+    if db_uri == null or len(trim(db_uri)) == 0:
+        db_uri = "sqlite://students_cli.db"
+
+    let store = null
+    try:
+        store = repo_mod.StudentStore(db_uri)
+    catch err:
+        print("ERROR: Could not open database '" + db_uri + "': " + str(err))
+        return null
+
+    let cmd = lower(trim(cli[0]))
+
+    try:
+        if cmd == "add":
+            if len(cli) < 5:
+                print("ERROR: Usage: add <name> <course> <year> <gpa>")
+                store.close()
+                return null
+            let checked = validator.validate_student_fields(cli[1], cli[2], cli[3], cli[4])
+            if !checked["ok"]:
+                print("ERROR: " + checked["error"])
+                store.close()
+                return null
+            let student = store.create(checked["name"], checked["course"], checked["year_level"], checked["gpa"])
+            print("CREATED: " + student.format_row())
+
+        elif cmd == "list":
+            let rows = store.find_all()
+            if len(rows) == 0:
+                print("No students found.")
+            else:
+                for s in rows:
+                    print(s.format_row())
+
+        elif cmd == "get":
+            let id_res = validator.parse_student_id(null)
+            if len(cli) >= 2:
+                id_res = validator.parse_student_id(cli[1])
+            if !id_res["ok"]:
+                print("ERROR: " + id_res["error"])
+                store.close()
+                return null
+            let student = store.find_by_id(id_res["value"])
+            if student == null:
+                print("ERROR: Student #" + str(id_res["value"]) + " not found.")
+            else:
+                print(student.format_row())
+
+        elif cmd == "search":
+            if len(cli) < 2 or len(trim(cli[1])) == 0:
+                print("ERROR: Usage: search <course>")
+                store.close()
+                return null
+            let rows = store.search_by_course(trim(cli[1]))
+            if len(rows) == 0:
+                print("No students found for course '" + upper(trim(cli[1])) + "'.")
+            else:
+                for s in rows:
+                    print(s.format_row())
+
+        elif cmd == "update":
+            if len(cli) < 6:
+                print("ERROR: Usage: update <id> <name> <course> <year> <gpa>")
+                store.close()
+                return null
+            let id_res = validator.parse_student_id(cli[1])
+            if !id_res["ok"]:
+                print("ERROR: " + id_res["error"])
+                store.close()
+                return null
+            let checked = validator.validate_student_fields(cli[2], cli[3], cli[4], cli[5])
+            if !checked["ok"]:
+                print("ERROR: " + checked["error"])
+                store.close()
+                return null
+            let updated = store.update(
+                id_res["value"],
+                checked["name"],
+                checked["course"],
+                checked["year_level"],
+                checked["gpa"]
+            )
+            if updated == null:
+                print("ERROR: Student #" + str(id_res["value"]) + " not found.")
+            else:
+                print("UPDATED: " + updated.format_row())
+
+        elif cmd == "delete":
+            let id_res = validator.parse_student_id(null)
+            if len(cli) >= 2:
+                id_res = validator.parse_student_id(cli[1])
+            if !id_res["ok"]:
+                print("ERROR: " + id_res["error"])
+                store.close()
+                return null
+            if !store.delete(id_res["value"]):
+                print("ERROR: Student #" + str(id_res["value"]) + " not found.")
+            else:
+                print("DELETED: #" + str(id_res["value"]))
+
+        elif cmd == "bulk-import":
+            if len(cli) < 2:
+                print("ERROR: Usage: bulk-import <file.json>")
+                store.close()
+                return null
+            let raw = read_file(cli[1])
+            let parsed = json_parse(raw)
+            if type_of(parsed) != "List":
+                print("ERROR: Bulk import JSON must be a list of student objects.")
+                store.close()
+                return null
+            let res = store.bulk_create(parsed)
+            if !res["ok"]:
+                print("ERROR: " + res["error"])
+            else:
+                print("IMPORTED: " + str(res["inserted"]) + " student(s)")
+
+        elif cmd == "stats":
+            let s = store.stats()
+            let course_keys = collections.sort(keys(s["by_course"]))
+            let breakdown = []
+            for c in course_keys:
+                push(breakdown, c + "=" + str(s["by_course"][c]))
+            print(
+                "STATS: total="
+                    + str(s["total"])
+                    + " honors="
+                    + str(s["honors"])
+                    + " avg_gpa="
+                    + str(s["avg_gpa"])
+                    + " courses="
+                    + join(breakdown, ",")
+            )
+
+        elif cmd == "export":
+            if len(cli) < 2:
+                print("ERROR: Usage: export <file.json>")
+                store.close()
+                return null
+            let rows = store.find_all()
+            let out = []
+            for s in rows:
+                push(out, s.to_dict())
+            write_file(cli[1], json_stringify(out))
+            print("EXPORTED: " + str(len(out)) + " student(s) to " + cli[1])
+
+        else:
+            print("ERROR: Unknown command '" + cmd + "'.")
+            print_help()
+    catch err:
+        print("ERROR: " + str(err))
+
+    store.close()
+
+main()

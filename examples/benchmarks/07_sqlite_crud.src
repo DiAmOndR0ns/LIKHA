@@ -1,0 +1,23 @@
+# Workload 7: SQLite database transactions, parameterized inserts, queries & aggregates
+import database
+
+fn sqlite_work():
+    let db = database.connect("sqlite://:memory:")
+    db.execute("CREATE TABLE metrics (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, val REAL NOT NULL)")
+    db.begin()
+    let i = 0
+    while i < 400:
+        db.execute(
+            "INSERT INTO metrics (group_id, val) VALUES (?, ?)",
+            [i % 10, i * 1.5]
+        )
+        i += 1
+    db.commit()
+
+    let rows = db.query("SELECT id, val FROM metrics WHERE group_id = ? ORDER BY id DESC", [3])
+    db.execute("UPDATE metrics SET val = val + 1.0 WHERE group_id = ?", [3])
+    let total = db.scalar("SELECT COUNT(*) FROM metrics")
+    db.close()
+    return total + len(rows)
+
+print(sqlite_work())

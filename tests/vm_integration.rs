@@ -12,7 +12,8 @@ fn run_interpreter(source: &str, stdin_data: &str) -> Result<String, RuntimeErro
     let program = Parser::new(tokens).parse().expect("parse failed");
     let mut out = Vec::new();
     {
-        let mut interp = Interpreter::with_io(Box::new(Cursor::new(stdin_data.to_string())), &mut out);
+        let mut interp =
+            Interpreter::with_io(Box::new(Cursor::new(stdin_data.to_string())), &mut out);
         interp.execute(&program)?;
     }
     Ok(String::from_utf8(out).expect("utf-8"))
@@ -201,7 +202,10 @@ fn vm_and_interpreter_report_matching_runtime_errors() {
         ("print(10 % 0)\n", "Modulo by zero"),
         ("let xs = [1]\nprint(xs[9])\n", "out of bounds"),
         ("let x = 5\nx()\n", "Cannot call value of type Number"),
-        ("fn f(a, b):\n    return a\nf(1)\n", "expects 2 argument(s), got 1"),
+        (
+            "fn f(a, b):\n    return a\nf(1)\n",
+            "expects 2 argument(s), got 1",
+        ),
         ("fn rec():\n    return rec()\nrec()\n", "Maximum call depth"),
     ] {
         let interp_err = run_interpreter(src, "").expect_err("expected interpreter error");

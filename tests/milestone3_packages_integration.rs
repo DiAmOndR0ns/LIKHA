@@ -108,9 +108,15 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
         String::from_utf8_lossy(&add_out.stderr)
     );
     assert!(app_dir.join("likha.lock").is_file());
-    assert!(app_dir.join(".likha/packages/stats_lib/src/lib.src").is_file());
-    assert!(app_dir.join(".likha/packages/core_math/src/lib.src").is_file());
-    assert!(home.join("cache/packages/core_math/1.0.0/src/lib.src").is_file());
+    assert!(app_dir
+        .join(".likha/packages/stats_lib/src/lib.src")
+        .is_file());
+    assert!(app_dir
+        .join(".likha/packages/core_math/src/lib.src")
+        .is_file());
+    assert!(home
+        .join("cache/packages/core_math/1.0.0/src/lib.src")
+        .is_file());
 
     // 4. Verify `likha check`, Interpreter, VM, and Standalone Native `.exe` produce identical output
     let check = run_likha(&app_dir, &home, &registry, &["check"]);
@@ -150,7 +156,14 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
         &app_dir,
         &home,
         &registry,
-        &["build", "--emit", "exe", "--release", "-o", exe_path.to_str().unwrap()],
+        &[
+            "build",
+            "--emit",
+            "exe",
+            "--release",
+            "-o",
+            exe_path.to_str().unwrap(),
+        ],
     );
     assert!(
         build_exe.status.success(),
@@ -175,7 +188,9 @@ fn publish_add_install_update_remove_and_run_across_all_engines() {
         "fn add(a, b):\n    return a + b\n\nfn tag():\n    return \"v1.1.0\"\n",
     )
     .unwrap();
-    assert!(run_likha(&core_dir, &home, &registry, &["publish"]).status.success());
+    assert!(run_likha(&core_dir, &home, &registry, &["publish"])
+        .status
+        .success());
 
     // Delete local `.likha/packages` and reproduce exact locked 1.0.0 with `--frozen`
     fs::remove_dir_all(app_dir.join(".likha")).unwrap();
@@ -233,7 +248,9 @@ fn detects_tampered_package_integrity_against_lockfile() {
     )
     .unwrap();
     fs::write(lib_dir.join("src/lib.src"), "fn value():\n    return 99\n").unwrap();
-    assert!(run_likha(&lib_dir, &home, &registry, &["publish"]).status.success());
+    assert!(run_likha(&lib_dir, &home, &registry, &["publish"])
+        .status
+        .success());
 
     let app_dir = root.join("app");
     fs::create_dir_all(app_dir.join("src")).unwrap();
@@ -247,7 +264,9 @@ fn detects_tampered_package_integrity_against_lockfile() {
         "import safe_lib\nprint(safe_lib.value())\n",
     )
     .unwrap();
-    assert!(run_likha(&app_dir, &home, &registry, &["add", "safe_lib"]).status.success());
+    assert!(run_likha(&app_dir, &home, &registry, &["add", "safe_lib"])
+        .status
+        .success());
 
     // Tamper with installed package file after locking
     fs::write(
@@ -325,7 +344,9 @@ fn rejects_incompatible_likha_version_conflicts_and_circular_dependencies() {
         )
         .unwrap();
         fs::write(sdir.join("src/lib.src"), "fn v():\n    return 1\n").unwrap();
-        assert!(run_likha(&sdir, &home, &registry, &["publish"]).status.success());
+        assert!(run_likha(&sdir, &home, &registry, &["publish"])
+            .status
+            .success());
     }
     for (name, req) in [("pkg_a", "^1.0.0"), ("pkg_b", "^2.0.0")] {
         let pdir = root.join(name);
@@ -339,7 +360,9 @@ fn rejects_incompatible_likha_version_conflicts_and_circular_dependencies() {
         )
         .unwrap();
         fs::write(pdir.join("src/lib.src"), "import shared\n").unwrap();
-        assert!(run_likha(&pdir, &home, &registry, &["publish"]).status.success());
+        assert!(run_likha(&pdir, &home, &registry, &["publish"])
+            .status
+            .success());
     }
     let conflict_app = root.join("conflict_app");
     fs::create_dir_all(conflict_app.join("src")).unwrap();
@@ -435,15 +458,15 @@ fn path_dependency_works_with_cli_and_lsp_analysis() {
 
     let run_out = run_likha(&app_dir, &home, &registry, &["run"]);
     assert!(run_out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&run_out.stdout).trim(),
-        "LIKHA!"
-    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "LIKHA!");
 
     // Verify LSP DocumentAnalysis resolves `import text_utils` with zero diagnostics & dot exports
     let uri = format!(
         "file:///{}",
-        main_path.to_string_lossy().replace('\\', "/").trim_start_matches('/')
+        main_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
     );
     let analysis = DocumentAnalysis::analyze(&uri, main_src);
     assert!(

@@ -1,14 +1,35 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Single-character punctuation.
-    LeftParen, RightParen, LeftBracket, RightBracket, LeftBrace, RightBrace,
-    Comma, Colon, Dot,
-    Plus, Minus, Star, Slash, Percent,
+    LeftParen,
+    RightParen,
+    LeftBracket,
+    RightBracket,
+    LeftBrace,
+    RightBrace,
+    Comma,
+    Colon,
+    Dot,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
 
     // One- or two-character operators.
-    Equal, EqualEqual, Bang, BangEqual,
-    Greater, GreaterEqual, Less, LessEqual,
-    PlusEqual, MinusEqual, StarEqual, SlashEqual, PercentEqual,
+    Equal,
+    EqualEqual,
+    Bang,
+    BangEqual,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+    PlusEqual,
+    MinusEqual,
+    StarEqual,
+    SlashEqual,
+    PercentEqual,
 
     // Literals and identifiers.
     Identifier(String),
@@ -16,11 +37,35 @@ pub enum TokenKind {
     String(String),
 
     // Keywords.
-    Let, Fn, Class, Super, Return, If, Elif, Else, While, For, In, Break, Continue,
-    Try, Catch, Import, As, And, Or, True, False, Null, Print,
+    Let,
+    Fn,
+    Class,
+    Super,
+    Return,
+    If,
+    Elif,
+    Else,
+    While,
+    For,
+    In,
+    Break,
+    Continue,
+    Try,
+    Catch,
+    Import,
+    As,
+    And,
+    Or,
+    True,
+    False,
+    Null,
+    Print,
 
     // Layout and file termination.
-    Newline, Indent, Dedent, Eof,
+    Newline,
+    Indent,
+    Dedent,
+    Eof,
 }
 
 #[derive(Debug, Clone, PartialEq)]

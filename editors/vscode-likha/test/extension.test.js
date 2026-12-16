@@ -73,8 +73,11 @@ async function main() {
 
   await runTest("package.json declares language, grammar, snippets, formatting, and DAP debugger", () => {
     const pkg = readJson("package.json");
+    const cargoToml = fs.readFileSync(path.join(REPO_ROOT, "Cargo.toml"), "utf8");
+    const cargoVerMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+    assert.ok(cargoVerMatch, "could not read version from Cargo.toml");
     assert.strictEqual(pkg.name, "likha-lang");
-    assert.strictEqual(pkg.version, "2.0.0");
+    assert.strictEqual(pkg.version, cargoVerMatch[1]);
     assert.strictEqual(pkg.main, "./extension.js");
     assert.ok(pkg.contributes.languages.some((l) => l.id === "likha" && l.extensions.includes(".src")));
     assert.ok(pkg.contributes.grammars.some((g) => g.scopeName === "source.likha"));

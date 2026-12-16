@@ -1,0 +1,12 @@
+# Helper module for Workload 6 (math utilities)
+let SCALE = 7
+
+fn transform(x):
+    return (x * SCALE + 13) % 1009
+
+class RunningSum:
+    fn init(self):
+        self.total = 0
+
+    fn add(self, v):
+        self.total += transform(v)

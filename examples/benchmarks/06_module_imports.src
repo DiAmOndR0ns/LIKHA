@@ -1,0 +1,13 @@
+# Workload 6: Module loading, namespaced imports & cross-module calls
+import "helper_math.src" as hmath
+import "helper_text.src" as htext
+
+fn module_work():
+    let acc = hmath.RunningSum()
+    let i = 0
+    while i < 3000:
+        acc.add(i)
+        i += 1
+    return htext.tag_label("sum", acc.total)
+
+print(module_work())

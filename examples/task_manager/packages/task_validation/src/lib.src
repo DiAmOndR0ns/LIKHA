@@ -1,0 +1,41 @@
+# Reusable Likha validation library for the CLI Task Manager example.
+
+let VALID_PRIORITIES = ["low", "medium", "high"]
+
+fn validate_title(raw_title):
+    if raw_title == null:
+        return {"ok": false, "error": "Task title is required."}
+    let cleaned = trim(str(raw_title))
+    if len(cleaned) == 0:
+        return {"ok": false, "error": "Task title cannot be empty."}
+    if len(cleaned) > 120:
+        return {"ok": false, "error": "Task title must be 120 characters or fewer."}
+    return {"ok": true, "value": cleaned}
+
+fn normalize_priority(raw_priority):
+    if raw_priority == null:
+        return {"ok": true, "value": "medium"}
+    let cleaned = lower(trim(str(raw_priority)))
+    if cleaned in VALID_PRIORITIES:
+        return {"ok": true, "value": cleaned}
+    return {
+        "ok": false,
+        "error": "Invalid priority '" + cleaned + "'. Use one of: low, medium, high.",
+    }
+
+fn parse_positive_id(raw_id):
+    if raw_id == null:
+        return {"ok": false, "error": "Task ID is required."}
+    try:
+        let n = num(trim(str(raw_id)))
+        if n < 1 or n % 1 != 0:
+            return {"ok": false, "error": "Task ID must be a positive integer."}
+        return {"ok": true, "value": n}
+    catch err:
+        return {"ok": false, "error": "Invalid task ID '" + str(raw_id) + "'."}
+
+fn format_status_badge(done, priority):
+    let box_str = "[ ]"
+    if done:
+        box_str = "[x]"
+    return box_str + " (" + upper(priority) + ")"

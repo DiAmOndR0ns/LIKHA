@@ -187,5 +187,7 @@ fn rejects_unknown_native_module_with_clear_error() {
 
     let err = load_file_with_imports(&entry).unwrap_err();
     let _ = fs::remove_dir_all(&base);
-    assert!(err.message.contains("Unknown native module 'nonexistent_mod'"));
+    assert!(err
+        .message
+        .contains("Unknown native module 'nonexistent_mod'"));
 }

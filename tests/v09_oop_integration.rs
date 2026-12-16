@@ -48,7 +48,10 @@ fn assert_oop_parity(source: &str) -> String {
     let vm_release = run_vm(source, true).expect("vm release failed");
 
     assert_eq!(interp_out, vm_debug, "VM debug diverged from interpreter");
-    assert_eq!(interp_out, vm_release, "VM release diverged from interpreter");
+    assert_eq!(
+        interp_out, vm_release,
+        "VM release diverged from interpreter"
+    );
     interp_out
 }
 

@@ -116,8 +116,13 @@ pub fn build_standalone_executable(
         }
     }
 
-    fs::write(output_path, &bundled)
-        .map_err(|e| format!("Could not write executable '{}': {}", output_path.display(), e))?;
+    fs::write(output_path, &bundled).map_err(|e| {
+        format!(
+            "Could not write executable '{}': {}",
+            output_path.display(),
+            e
+        )
+    })?;
 
     #[cfg(unix)]
     {

@@ -219,10 +219,7 @@ fn format_line_body(line: &str, initial_delim_depth: usize) -> (String, Option<c
                     i = (i + 2).min(chars.len());
                     continue;
                 }
-                if i + 2 < chars.len()
-                    && chars[i] == ch
-                    && chars[i + 1] == ch
-                    && chars[i + 2] == ch
+                if i + 2 < chars.len() && chars[i] == ch && chars[i + 1] == ch && chars[i + 2] == ch
                 {
                     i += 3;
                     closed = true;
@@ -335,7 +332,11 @@ fn format_line_body(line: &str, initial_delim_depth: usize) -> (String, Option<c
         let cur = &pieces[idx];
         if idx > 0 {
             let prev = &pieces[idx - 1];
-            let prev_prev = if idx >= 2 { Some(&pieces[idx - 2]) } else { None };
+            let prev_prev = if idx >= 2 {
+                Some(&pieces[idx - 2])
+            } else {
+                None
+            };
             if needs_space_between(prev_prev, prev, cur) {
                 out.push(' ');
             }
@@ -359,14 +360,16 @@ fn is_unary_minus(prev_prev: Option<&Piece>, prev: &Piece) -> bool {
     }
     match prev_prev {
         None => true,
-        Some(pp) => matches!(
-            pp.kind,
-            PieceKind::Op
-                | PieceKind::OpenDelim
-                | PieceKind::Comma
-                | PieceKind::Colon
-                | PieceKind::Bang
-        ) || is_expr_prefix_keyword(&pp.text),
+        Some(pp) => {
+            matches!(
+                pp.kind,
+                PieceKind::Op
+                    | PieceKind::OpenDelim
+                    | PieceKind::Comma
+                    | PieceKind::Colon
+                    | PieceKind::Bang
+            ) || is_expr_prefix_keyword(&pp.text)
+        }
     }
 }
 

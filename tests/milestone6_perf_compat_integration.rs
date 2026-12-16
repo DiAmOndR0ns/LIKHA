@@ -153,7 +153,11 @@ print(same)
             .emit_program(&program)
             .expect("LLVM IR emission failed");
         assert!(ir.contains(&format!("target triple = \"{}\"", target.triple())));
-        assert!(ir.contains("call double @llvm.fabs.f64"), "missing fabs:\n{}", ir);
+        assert!(
+            ir.contains("call double @llvm.fabs.f64"),
+            "missing fabs:\n{}",
+            ir
+        );
         assert!(ir.contains("call i64 @strlen"), "missing strlen:\n{}", ir);
         assert!(ir.contains("call i32 @strcmp"), "missing strcmp:\n{}", ir);
         assert!(ir.contains("for.cond"), "missing for-range cond:\n{}", ir);
@@ -181,11 +185,25 @@ fn likha_bench_cli_outputs_reproducible_human_and_json_reports() {
         String::from_utf8_lossy(&human.stderr)
     );
     let human_stdout = String::from_utf8_lossy(&human.stdout);
-    assert!(human_stdout.contains("Interpreter (median):"), "{}", human_stdout);
-    assert!(human_stdout.contains("VM release  (median):"), "{}", human_stdout);
+    assert!(
+        human_stdout.contains("Interpreter (median):"),
+        "{}",
+        human_stdout
+    );
+    assert!(
+        human_stdout.contains("VM release  (median):"),
+        "{}",
+        human_stdout
+    );
 
     let json_res = Command::new(likha_bin())
-        .args(["bench", script_path.to_str().unwrap(), "--runs", "2", "--json"])
+        .args([
+            "bench",
+            script_path.to_str().unwrap(),
+            "--runs",
+            "2",
+            "--json",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -197,7 +215,11 @@ fn likha_bench_cli_outputs_reproducible_human_and_json_reports() {
     let parsed = json::parse(json_stdout.trim()).expect("bench --json must emit valid JSON");
     let rendered = json::stringify(&parsed).unwrap();
     assert!(rendered.contains("\"vm_release_speedup\""), "{}", rendered);
-    assert!(rendered.contains("\"release_instructions\""), "{}", rendered);
+    assert!(
+        rendered.contains("\"release_instructions\""),
+        "{}",
+        rendered
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

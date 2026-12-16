@@ -10,7 +10,9 @@ use crate::lsp::analysis::{
     call_context_at_position, dot_receiver_at_position, word_at_position, DocumentAnalysis,
     LspDiagnostic, SymbolInfo, SymbolKind,
 };
-use crate::lsp::docs::{lookup_global_doc, lookup_member_docs, DocEntry, BUILTINS, KEYWORDS, NATIVE_MODULES};
+use crate::lsp::docs::{
+    lookup_global_doc, lookup_member_docs, DocEntry, BUILTINS, KEYWORDS, NATIVE_MODULES,
+};
 use crate::value::Value;
 
 const SERVER_NAME: &str = "likha-lsp";
@@ -82,7 +84,8 @@ impl LspServer {
                 "textDocument/didChange" => {
                     if let Some(td) = dict_get(&params, "textDocument") {
                         if let Some(uri) = dict_get_string(&td, "uri") {
-                            if let Some(Value::List(changes)) = dict_get(&params, "contentChanges") {
+                            if let Some(Value::List(changes)) = dict_get(&params, "contentChanges")
+                            {
                                 let latest_text = changes
                                     .borrow()
                                     .last()
@@ -159,7 +162,12 @@ impl LspServer {
                 }
                 _ => {
                     if let Some(req_id) = id {
-                        write_lsp_error(&mut writer, req_id, -32601, &format!("Method not found: {}", method))?;
+                        write_lsp_error(
+                            &mut writer,
+                            req_id,
+                            -32601,
+                            &format!("Method not found: {}", method),
+                        )?;
                     }
                 }
             }
@@ -195,7 +203,11 @@ impl LspServer {
             }
         }
 
-        for entry in BUILTINS.iter().chain(NATIVE_MODULES.iter()).chain(KEYWORDS.iter()) {
+        for entry in BUILTINS
+            .iter()
+            .chain(NATIVE_MODULES.iter())
+            .chain(KEYWORDS.iter())
+        {
             if seen.insert(entry.name.to_string()) {
                 items.push(completion_item(
                     entry.name,
@@ -633,10 +645,7 @@ fn diagnostics_to_lsp(diags: &[LspDiagnostic]) -> Vec<Value> {
             Value::new_dict(vec![
                 (
                     "range".to_string(),
-                    Value::new_dict(vec![
-                        ("start".to_string(), start),
-                        ("end".to_string(), end),
-                    ]),
+                    Value::new_dict(vec![("start".to_string(), start), ("end".to_string(), end)]),
                 ),
                 ("severity".to_string(), Value::Number(d.severity as f64)),
                 ("source".to_string(), Value::String("likha".to_string())),
@@ -672,10 +681,7 @@ fn hover_markdown(md: &str) -> Value {
 }
 
 fn format_doc_entry_markdown(entry: &DocEntry) -> String {
-    format!(
-        "```likha\n{}\n```\n{}",
-        entry.signature, entry.doc
-    )
+    format!("```likha\n{}\n```\n{}", entry.signature, entry.doc)
 }
 
 fn lsp_location(uri: &str, line: usize, character: usize) -> Value {
@@ -796,14 +802,18 @@ mod tests {
     #[test]
     fn lsp_server_handles_initialize_diagnostics_completion_hover_and_shutdown() {
         let mut input = String::new();
-        input.push_str(&frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#));
+        input.push_str(&frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ));
         input.push_str(&frame(
             r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///test.src","languageId":"likha","version":1,"text":"import database\nlet db = database.connect(\"sqlite://:memory:\")\nprint(missing_var)\n"}}}"#,
         ));
         input.push_str(&frame(
             r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///test.src"},"position":{"line":1,"character":20}}}"#,
         ));
-        input.push_str(&frame(r#"{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}"#));
+        input.push_str(&frame(
+            r#"{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}"#,
+        ));
         input.push_str(&frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#));
 
         let mut output = Vec::new();
@@ -813,7 +823,11 @@ mod tests {
             .expect("lsp serve failed");
 
         let out_str = String::from_utf8(output).unwrap();
-        assert!(out_str.contains("\"name\":\"likha-lsp\""), "got: {}", out_str);
+        assert!(
+            out_str.contains("\"name\":\"likha-lsp\""),
+            "got: {}",
+            out_str
+        );
         assert!(
             out_str.contains("Undefined variable 'missing_var'"),
             "got: {}",

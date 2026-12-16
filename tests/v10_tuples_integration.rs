@@ -48,7 +48,10 @@ fn assert_v10_parity(source: &str) -> String {
     let vm_release = run_vm(source, true).expect("vm release failed");
 
     assert_eq!(interp_out, vm_debug, "VM debug diverged from interpreter");
-    assert_eq!(interp_out, vm_release, "VM release diverged from interpreter");
+    assert_eq!(
+        interp_out, vm_release,
+        "VM release diverged from interpreter"
+    );
     interp_out
 }
 
@@ -191,10 +194,7 @@ fn enforces_tuple_immutability_and_unpacking_errors_on_both_engines() {
             "let (a, b) = (1, 2, 3)\n",
             "Cannot unpack Tuple of length 3 into 2 variable(s)",
         ),
-        (
-            "let (a, b) = 42\n",
-            "Cannot unpack value of type Number",
-        ),
+        ("let (a, b) = 42\n", "Cannot unpack value of type Number"),
         (
             "for (k, v) in [(1,)]:\n    print(k)\n",
             "Cannot unpack Tuple of length 1 into 2 variable(s)",

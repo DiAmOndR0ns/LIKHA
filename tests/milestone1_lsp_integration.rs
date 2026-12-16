@@ -75,8 +75,16 @@ let FACTOR = 2
     let init_resp = read_frame(&mut stdout);
     let init_str = json::stringify(&init_resp).unwrap();
     assert!(init_str.contains("\"hoverProvider\":true"), "{}", init_str);
-    assert!(init_str.contains("\"definitionProvider\":true"), "{}", init_str);
-    assert!(init_str.contains("\"signatureHelpProvider\""), "{}", init_str);
+    assert!(
+        init_str.contains("\"definitionProvider\":true"),
+        "{}",
+        init_str
+    );
+    assert!(
+        init_str.contains("\"signatureHelpProvider\""),
+        "{}",
+        init_str
+    );
 
     send_frame(
         &mut stdin,
@@ -87,7 +95,10 @@ let FACTOR = 2
     let broken_src = "import database\nimport \"helper.src\" as h\nlet db = database.connect(\"sqlite://:memory:\")\nfn add_pair(a, b):\n    return a + b\nprint(not_defined)\n";
     let did_open = json::stringify(&Value::new_dict(vec![
         ("jsonrpc".into(), Value::String("2.0".into())),
-        ("method".into(), Value::String("textDocument/didOpen".into())),
+        (
+            "method".into(),
+            Value::String("textDocument/didOpen".into()),
+        ),
         (
             "params".into(),
             Value::new_dict(vec![(
@@ -114,7 +125,10 @@ let FACTOR = 2
     let clean_src = "import database\nimport \"helper.src\" as h\nlet db = database.connect(\"sqlite://:memory:\")\nfn add_pair(a, b):\n    return a + b\nlet res = add_pair(10, h.square(4))\ndb.execute(\"SELECT 1\", [])\n";
     let did_change = json::stringify(&Value::new_dict(vec![
         ("jsonrpc".into(), Value::String("2.0".into())),
-        ("method".into(), Value::String("textDocument/didChange".into())),
+        (
+            "method".into(),
+            Value::String("textDocument/didChange".into()),
+        ),
         (
             "params".into(),
             Value::new_dict(vec![
@@ -185,14 +199,25 @@ let FACTOR = 2
         ),
     );
     let sig_resp = json::stringify(&read_frame(&mut stdout)).unwrap();
-    assert!(sig_resp.contains("fn add_pair(a, b)"), "sig got: {}", sig_resp);
-    assert!(sig_resp.contains("\"activeParameter\":1"), "sig got: {}", sig_resp);
+    assert!(
+        sig_resp.contains("fn add_pair(a, b)"),
+        "sig got: {}",
+        sig_resp
+    );
+    assert!(
+        sig_resp.contains("\"activeParameter\":1"),
+        "sig got: {}",
+        sig_resp
+    );
 
     // 7. Mid-keystroke completion after `db.` (even with temporary syntax error!)
     let typing_dot = format!("{}\ndb.", clean_src);
     let did_change_dot = json::stringify(&Value::new_dict(vec![
         ("jsonrpc".into(), Value::String("2.0".into())),
-        ("method".into(), Value::String("textDocument/didChange".into())),
+        (
+            "method".into(),
+            Value::String("textDocument/didChange".into()),
+        ),
         (
             "params".into(),
             Value::new_dict(vec![
@@ -225,8 +250,16 @@ let FACTOR = 2
         ),
     );
     let comp_resp = json::stringify(&read_frame(&mut stdout)).unwrap();
-    assert!(comp_resp.contains("\"label\":\"query_one\""), "comp got: {}", comp_resp);
-    assert!(comp_resp.contains("\"label\":\"migrate\""), "comp got: {}", comp_resp);
+    assert!(
+        comp_resp.contains("\"label\":\"query_one\""),
+        "comp got: {}",
+        comp_resp
+    );
+    assert!(
+        comp_resp.contains("\"label\":\"migrate\""),
+        "comp got: {}",
+        comp_resp
+    );
 
     // 8. Clean shutdown + exit
     send_frame(

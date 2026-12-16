@@ -1,0 +1,10 @@
+# Workload 2: Large loops & repeated arithmetic operations
+fn arithmetic_loop(limit):
+    let acc = 0
+    let i = 1
+    while i <= limit:
+        acc += (i * 3 - 1) % 97
+        i += 1
+    return acc
+
+print(arithmetic_loop(40000))

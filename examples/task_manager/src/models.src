@@ -1,0 +1,108 @@
+# Domain models for the CLI Task Manager — exercises classes, inheritance,
+# super calls, closures, and collections.
+
+import collections
+import task_validation
+
+class Entity:
+    fn init(self, id, created_at):
+        self.id = id
+        self.created_at = created_at
+
+    fn identity_tag(self):
+        return "#" + str(self.id)
+
+class Task(Entity):
+    fn init(self, id, title, priority, done, created_at):
+        super.init(id, created_at)
+        self.title = title
+        self.priority = priority
+        self.done = done
+
+    fn mark_done(self):
+        self.done = true
+
+    fn update(self, title, priority):
+        self.title = title
+        self.priority = priority
+
+    fn summary(self):
+        let badge = task_validation.format_status_badge(self.done, self.priority)
+        return self.identity_tag() + " " + badge + " " + self.title
+
+    fn to_dict(self):
+        return {
+            "id": self.id,
+            "title": self.title,
+            "priority": self.priority,
+            "done": self.done,
+            "created_at": self.created_at,
+        }
+
+fn task_from_dict(record):
+    return Task(
+        record["id"],
+        record["title"],
+        record["priority"],
+        record["done"],
+        record["created_at"]
+    )
+
+class TaskBoard:
+    fn init(self, tasks, next_id):
+        self.tasks = tasks
+        self.next_id = next_id
+
+    fn add_task(self, title, priority, timestamp):
+        let task = Task(self.next_id, title, priority, false, timestamp)
+        self.next_id += 1
+        push(self.tasks, task)
+        return task
+
+    fn find_by_id(self, task_id):
+        for t in self.tasks:
+            if t.id == task_id:
+                return t
+        return null
+
+    fn filter_tasks(self, predicate):
+        let matched = []
+        for t in self.tasks:
+            if predicate(t):
+                push(matched, t)
+        return matched
+
+    fn delete_by_id(self, task_id):
+        let kept = []
+        let removed = false
+        for t in self.tasks:
+            if t.id == task_id:
+                removed = true
+            else:
+                push(kept, t)
+        self.tasks = kept
+        return removed
+
+    fn stats(self):
+        let total = len(self.tasks)
+        let completed = len(self.filter_tasks(fn(t): t.done))
+        let pending = total - completed
+        let priorities = []
+        for t in self.tasks:
+            push(priorities, t.priority)
+        let by_priority = collections.counter(priorities)
+        return {
+            "total": total,
+            "completed": completed,
+            "pending": pending,
+            "by_priority": by_priority,
+        }
+
+    fn to_payload(self):
+        let serialized = []
+        for t in self.tasks:
+            push(serialized, t.to_dict())
+        return {
+            "next_id": self.next_id,
+            "tasks": serialized,
+        }

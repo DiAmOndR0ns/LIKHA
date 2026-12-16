@@ -41,7 +41,11 @@ fn run_parity_snippet(dir: &Path, name: &str, code: &str) -> String {
         .run(&module)
         .unwrap_or_else(|e| panic!("{} vm failed: {}", name, e));
 
-    assert_eq!(interp_out, vm_out, "interpreter/VM output mismatch in {}", name);
+    assert_eq!(
+        interp_out, vm_out,
+        "interpreter/VM output mismatch in {}",
+        name
+    );
     String::from_utf8(vm_out).unwrap().replace("\r\n", "\n")
 }
 
@@ -91,7 +95,11 @@ fn greet(name):
 print(greet("Likha"))
 "#,
     );
-    assert!(hello_out.starts_with("Mabuhay, Likha! ("), "got: {}", hello_out);
+    assert!(
+        hello_out.starts_with("Mabuhay, Likha! ("),
+        "got: {}",
+        hello_out
+    );
 
     // 2. docs/GETTING_STARTED.md math_test.src
     let _ = run_parity_snippet(
@@ -182,7 +190,7 @@ fn cli_version_and_help_expose_full_v2_ecosystem_commands() {
     assert!(ver.status.success());
     assert_eq!(
         String::from_utf8_lossy(&ver.stdout).trim(),
-        "Likha v2.0.0"
+        format!("Likha v{}", env!("CARGO_PKG_VERSION"))
     );
 
     let help = Command::new(likha_bin()).arg("--help").output().unwrap();
@@ -206,6 +214,11 @@ fn cli_version_and_help_expose_full_v2_ecosystem_commands() {
         "likha dap",
         "likha target list",
     ] {
-        assert!(text.contains(expected), "help missing '{}':\n{}", expected, text);
+        assert!(
+            text.contains(expected),
+            "help missing '{}':\n{}",
+            expected,
+            text
+        );
     }
 }

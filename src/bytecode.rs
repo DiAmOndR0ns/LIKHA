@@ -87,9 +87,15 @@ pub enum Instruction {
     Negate,
     Not,
     AddLocal(u16),
-    AddLocalConst { slot: u16, const_idx: u16 },
+    AddLocalConst {
+        slot: u16,
+        const_idx: u16,
+    },
     SubLocal(u16),
-    LoadLocalSubConst { slot: u16, const_idx: u16 },
+    LoadLocalSubConst {
+        slot: u16,
+        const_idx: u16,
+    },
 
     // Comparison & membership
     Equal,
@@ -331,15 +337,17 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
             | Instruction::GetSuper(idx)
             | Instruction::BuildClass { name_idx: idx, .. }
             | Instruction::BuildModule { name_idx: idx, .. }
-            | Instruction::InvokeMethod { name_idx: idx, .. } => match chunk.constants.get(idx as usize) {
-                Some(Constant::String(_)) => {}
-                _ => {
-                    return Err(BytecodeError::ValidationError(format!(
-                        "Chunk '{}' offset {}: name constant {} is not a String.",
-                        chunk.name, offset, idx
-                    )))
+            | Instruction::InvokeMethod { name_idx: idx, .. } => {
+                match chunk.constants.get(idx as usize) {
+                    Some(Constant::String(_)) => {}
+                    _ => {
+                        return Err(BytecodeError::ValidationError(format!(
+                            "Chunk '{}' offset {}: name constant {} is not a String.",
+                            chunk.name, offset, idx
+                        )))
+                    }
                 }
-            },
+            }
             Instruction::Closure(idx) => match chunk.constants.get(idx as usize) {
                 Some(Constant::Function(_)) => {}
                 _ => {
@@ -667,9 +675,9 @@ impl<'a> ByteReader<'a> {
     fn read_string(&mut self) -> Result<String, BytecodeError> {
         let len = self.read_u32()? as usize;
         let bytes = self.read_exact(len)?;
-        std::str::from_utf8(bytes)
-            .map(str::to_string)
-            .map_err(|_| BytecodeError::CorruptData("Invalid UTF-8 string in constant pool.".into()))
+        std::str::from_utf8(bytes).map(str::to_string).map_err(|_| {
+            BytecodeError::CorruptData("Invalid UTF-8 string in constant pool.".into())
+        })
     }
 }
 
@@ -873,10 +881,11 @@ fn disassemble_chunk(chunk: &FunctionChunk, out: &mut String) {
 
     out.push_str("  code:\n");
     for (offset, inst) in chunk.instructions.iter().enumerate() {
-        let span = chunk.spans.get(offset).copied().unwrap_or(Span {
-            line: 0,
-            column: 0,
-        });
+        let span = chunk
+            .spans
+            .get(offset)
+            .copied()
+            .unwrap_or(Span { line: 0, column: 0 });
         let detail = format_instruction(*inst, &chunk.constants);
         out.push_str(&format!(
             "    {:04}  {:>4}:{:<3}  {}\n",
@@ -981,11 +990,9 @@ fn format_instruction(inst: Instruction, constants: &[Constant]) -> String {
             const_label(name_idx),
             export_count
         ),
-        Instruction::InvokeMethod { name_idx, argc } => format!(
-            "INVOKE_METHOD    {} (argc={})",
-            const_label(name_idx),
-            argc
-        ),
+        Instruction::InvokeMethod { name_idx, argc } => {
+            format!("INVOKE_METHOD    {} (argc={})", const_label(name_idx), argc)
+        }
         Instruction::PushTry(t) => format!("PUSH_TRY         -> {:04}", t),
         Instruction::PopTry => "POP_TRY".to_string(),
         Instruction::Print => "PRINT".to_string(),

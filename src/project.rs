@@ -371,8 +371,13 @@ pub fn init_library_project(
         ));
     }
 
-    fs::create_dir_all(target_dir.join("src"))
-        .map_err(|e| format!("Could not create directory '{}': {}", target_dir.display(), e))?;
+    fs::create_dir_all(target_dir.join("src")).map_err(|e| {
+        format!(
+            "Could not create directory '{}': {}",
+            target_dir.display(),
+            e
+        )
+    })?;
 
     let major = env!("CARGO_PKG_VERSION").split('.').next().unwrap_or("2");
     let manifest = format!(
@@ -465,7 +470,10 @@ pub fn init_project(target_dir: &Path, explicit_name: Option<&str>) -> Result<In
     let files: Vec<(&str, String)> = vec![
         ("likha.toml", template_manifest(&project_name, &db_filename)),
         (".gitignore", template_gitignore()),
-        ("Dockerfile", template_dockerfile(&project_name, &db_filename)),
+        (
+            "Dockerfile",
+            template_dockerfile(&project_name, &db_filename),
+        ),
         ("data/.gitkeep", String::new()),
         (
             "config/database.src",

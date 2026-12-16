@@ -20,7 +20,14 @@ fn builds_and_executes_real_standalone_native_executable() {
     let out_exe = std::env::temp_dir().join(file_name);
 
     let build = Command::new(likha_bin)
-        .args(["build", "examples/v03_demo.src", "--emit", "exe", "--release", "-o"])
+        .args([
+            "build",
+            "examples/v03_demo.src",
+            "--emit",
+            "exe",
+            "--release",
+            "-o",
+        ])
         .arg(&out_exe)
         .output()
         .expect("failed to invoke likha build --emit exe");
@@ -51,7 +58,8 @@ fn builds_and_executes_real_standalone_native_executable() {
         String::from_utf8_lossy(&run.stderr)
     );
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(stdout.contains("Word counts: {\"rust\": 2, \"is\": 2, \"fast\": 1, \"and\": 1, \"fun\": 1}"));
+    assert!(stdout
+        .contains("Word counts: {\"rust\": 2, \"is\": 2, \"fast\": 1, \"and\": 1, \"fun\": 1}"));
     assert!(stdout.contains("Squares: [1, 4, 9, 16, 25]"));
     assert!(stdout.contains("Caught error: Division by zero."));
     assert!(stdout.contains("10 / 0 = null"));

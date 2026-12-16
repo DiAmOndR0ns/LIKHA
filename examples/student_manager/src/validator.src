@@ -1,0 +1,47 @@
+# Input validation helpers for the Student Management CLI application.
+
+fn validate_student_fields(raw_name, raw_course, raw_year, raw_gpa):
+    if raw_name == null or len(trim(str(raw_name))) == 0:
+        return {"ok": false, "error": "Student name cannot be empty."}
+    let name = trim(str(raw_name))
+
+    if raw_course == null or len(trim(str(raw_course))) == 0:
+        return {"ok": false, "error": "Course cannot be empty."}
+    let course = upper(trim(str(raw_course)))
+
+    let year_level = 0
+    try:
+        year_level = num(trim(str(raw_year)))
+    catch err:
+        return {"ok": false, "error": "Year level must be an integer between 1 and 6."}
+
+    if year_level < 1 or year_level > 6 or year_level % 1 != 0:
+        return {"ok": false, "error": "Year level must be an integer between 1 and 6."}
+
+    let gpa = 0
+    try:
+        gpa = num(trim(str(raw_gpa)))
+    catch err:
+        return {"ok": false, "error": "GPA must be a number between 0.0 and 4.0."}
+
+    if gpa < 0 or gpa > 4:
+        return {"ok": false, "error": "GPA must be a number between 0.0 and 4.0."}
+
+    return {
+        "ok": true,
+        "name": name,
+        "course": course,
+        "year_level": year_level,
+        "gpa": gpa,
+    }
+
+fn parse_student_id(raw_id):
+    if raw_id == null:
+        return {"ok": false, "error": "Student ID is required."}
+    try:
+        let id = num(trim(str(raw_id)))
+        if id < 1 or id % 1 != 0:
+            return {"ok": false, "error": "Student ID must be a positive integer."}
+        return {"ok": true, "value": id}
+    catch err:
+        return {"ok": false, "error": "Invalid student ID '" + str(raw_id) + "'."}

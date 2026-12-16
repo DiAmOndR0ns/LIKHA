@@ -1,0 +1,17 @@
+# Workload 5: JSON serialization and deserialization round-trips
+fn json_work():
+    let records = []
+    let i = 0
+    while i < 200:
+        push(records, {
+            "id": i,
+            "name": "user_" + str(i),
+            "active": i % 2 == 0,
+            "scores": [i, i + 1, i + 2],
+        })
+        i += 1
+    let raw = json_stringify({"count": len(records), "items": records})
+    let parsed = json_parse(raw)
+    return parsed["count"] + len(raw)
+
+print(json_work())

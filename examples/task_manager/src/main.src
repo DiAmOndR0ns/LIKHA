@@ -1,0 +1,203 @@
+# Likha v2.1 Real-World App #1 — Command-Line Task Manager
+# Run from examples/task_manager after `likha install`:
+#   likha run -- add "Ship v2.1" high
+#   likha run -- list
+#   likha run -- done 1
+#   likha run -- stats
+
+import datetime
+import task_validation
+import "storage.src" as storage
+
+fn make_status_predicate(filter_mode):
+    if filter_mode == "done":
+        return fn(t): t.done
+    elif filter_mode == "pending":
+        return fn(t): !t.done
+    return fn(t): true
+
+fn print_help():
+    print("Likha Task Manager CLI")
+    print("Commands:")
+    print("  add <title> [low|medium|high]    Add a new task")
+    print("  list [all|pending|done]          List tasks")
+    print("  done <id>                        Mark a task complete")
+    print("  update <id> <title> [priority]   Update a task")
+    print("  delete <id>                      Delete a task")
+    print("  stats                            Show board statistics")
+    print("  export <output.md>               Export tasks to Markdown")
+
+fn main():
+    let store_path = env_get("LIKHA_TASK_DB")
+    if store_path == null or len(trim(store_path)) == 0:
+        store_path = "tasks.json"
+
+    let cli = args()
+    if len(cli) == 0 or cli[0] == "help" or cli[0] == "--help":
+        print_help()
+        return null
+
+    let loaded = storage.load_board(store_path)
+    if !loaded["ok"]:
+        print("ERROR: " + loaded["error"])
+        return null
+
+    let board = loaded["board"]
+    let cmd = lower(trim(cli[0]))
+
+    if cmd == "add":
+        let raw_title = null
+        if len(cli) >= 2:
+            raw_title = cli[1]
+        let raw_priority = null
+        if len(cli) >= 3:
+            raw_priority = cli[2]
+
+        let title_res = task_validation.validate_title(raw_title)
+        if !title_res["ok"]:
+            print("ERROR: " + title_res["error"])
+            return null
+
+        let prio_res = task_validation.normalize_priority(raw_priority)
+        if !prio_res["ok"]:
+            print("ERROR: " + prio_res["error"])
+            return null
+
+        let task = board.add_task(title_res["value"], prio_res["value"], datetime.now_iso())
+        let saved = storage.save_board(store_path, board)
+        if !saved["ok"]:
+            print("ERROR: " + saved["error"])
+            return null
+        print("ADDED: " + task.summary())
+
+    elif cmd == "list":
+        let filter_mode = "all"
+        if len(cli) >= 2:
+            filter_mode = lower(trim(cli[1]))
+        if !(filter_mode in ["all", "pending", "done"]):
+            print("ERROR: Invalid list filter '" + filter_mode + "'. Use all, pending, or done.")
+            return null
+
+        let pred = make_status_predicate(filter_mode)
+        let rows = board.filter_tasks(pred)
+        if len(rows) == 0:
+            print("No tasks found.")
+            return null
+        for t in rows:
+            print(t.summary())
+
+    elif cmd == "done":
+        let raw_id = null
+        if len(cli) >= 2:
+            raw_id = cli[1]
+        let id_res = task_validation.parse_positive_id(raw_id)
+        if !id_res["ok"]:
+            print("ERROR: " + id_res["error"])
+            return null
+
+        let task = board.find_by_id(id_res["value"])
+        if task == null:
+            print("ERROR: Task #" + str(id_res["value"]) + " not found.")
+            return null
+
+        task.mark_done()
+        let saved = storage.save_board(store_path, board)
+        if !saved["ok"]:
+            print("ERROR: " + saved["error"])
+            return null
+        print("DONE: " + task.summary())
+
+    elif cmd == "update":
+        if len(cli) < 3:
+            print("ERROR: Usage: update <id> <title> [low|medium|high]")
+            return null
+        let id_res = task_validation.parse_positive_id(cli[1])
+        if !id_res["ok"]:
+            print("ERROR: " + id_res["error"])
+            return null
+        let task = board.find_by_id(id_res["value"])
+        if task == null:
+            print("ERROR: Task #" + str(id_res["value"]) + " not found.")
+            return null
+
+        let title_res = task_validation.validate_title(cli[2])
+        if !title_res["ok"]:
+            print("ERROR: " + title_res["error"])
+            return null
+
+        let raw_prio = task.priority
+        if len(cli) >= 4:
+            raw_prio = cli[3]
+        let prio_res = task_validation.normalize_priority(raw_prio)
+        if !prio_res["ok"]:
+            print("ERROR: " + prio_res["error"])
+            return null
+
+        task.update(title_res["value"], prio_res["value"])
+        let saved = storage.save_board(store_path, board)
+        if !saved["ok"]:
+            print("ERROR: " + saved["error"])
+            return null
+        print("UPDATED: " + task.summary())
+
+    elif cmd == "delete":
+        let raw_id = null
+        if len(cli) >= 2:
+            raw_id = cli[1]
+        let id_res = task_validation.parse_positive_id(raw_id)
+        if !id_res["ok"]:
+            print("ERROR: " + id_res["error"])
+            return null
+
+        if !board.delete_by_id(id_res["value"]):
+            print("ERROR: Task #" + str(id_res["value"]) + " not found.")
+            return null
+
+        let saved = storage.save_board(store_path, board)
+        if !saved["ok"]:
+            print("ERROR: " + saved["error"])
+            return null
+        print("DELETED: #" + str(id_res["value"]))
+
+    elif cmd == "stats":
+        let s = board.stats()
+        let counts = s["by_priority"]
+        let high = 0
+        let med = 0
+        let low = 0
+        if "high" in counts:
+            high = counts["high"]
+        if "medium" in counts:
+            med = counts["medium"]
+        if "low" in counts:
+            low = counts["low"]
+        print(
+            "STATS: total="
+                + str(s["total"])
+                + " completed="
+                + str(s["completed"])
+                + " pending="
+                + str(s["pending"])
+                + " high="
+                + str(high)
+                + " medium="
+                + str(med)
+                + " low="
+                + str(low)
+        )
+
+    elif cmd == "export":
+        if len(cli) < 2:
+            print("ERROR: Usage: export <output.md>")
+            return null
+        let res = storage.export_markdown(board, cli[1])
+        if !res["ok"]:
+            print("ERROR: " + res["error"])
+            return null
+        print("EXPORTED: " + str(res["count"]) + " task(s) to " + cli[1])
+
+    else:
+        print("ERROR: Unknown command '" + cmd + "'.")
+        print_help()
+
+main()

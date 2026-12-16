@@ -370,10 +370,8 @@ impl<R: BufRead, W: Write> DapTransport<R, W> {
                     } else {
                         Vec::new()
                     };
-                    let body = Value::new_dict(vec![(
-                        "variables".to_string(),
-                        Value::new_list(vars),
-                    )]);
+                    let body =
+                        Value::new_dict(vec![("variables".to_string(), Value::new_list(vars))]);
                     let _ = self.send_response(req_seq, &command, Some(body));
                 }
                 "evaluate" => {
@@ -468,10 +466,7 @@ impl<R: BufRead, W: Write> DapTransport<R, W> {
 }
 
 /// Serves a DAP session over `reader` and `writer`, returning `writer` upon disconnect or EOF.
-pub fn serve_dap<R: BufRead + 'static, W: Write + 'static>(
-    reader: R,
-    writer: W,
-) -> io::Result<W> {
+pub fn serve_dap<R: BufRead + 'static, W: Write + 'static>(reader: R, writer: W) -> io::Result<W> {
     let transport = Rc::new(RefCell::new(DapTransport::new(reader, writer)));
 
     loop {
@@ -792,15 +787,22 @@ let y = add(x, 32)
 print(y)
 ";
         std::fs::write(&tmp_path, script).unwrap();
-        let path_json = json::stringify(&Value::String(tmp_path.to_string_lossy().to_string()))
-            .unwrap();
+        let path_json =
+            json::stringify(&Value::String(tmp_path.to_string_lossy().to_string())).unwrap();
 
         let mut input = String::new();
-        input.push_str(&frame_req(1, "initialize", Some(r#"{"adapterID":"likha"}"#)));
+        input.push_str(&frame_req(
+            1,
+            "initialize",
+            Some(r#"{"adapterID":"likha"}"#),
+        ));
         input.push_str(&frame_req(
             2,
             "launch",
-            Some(&format!(r#"{{"program":{},"stopOnEntry":false}}"#, path_json)),
+            Some(&format!(
+                r#"{{"program":{},"stopOnEntry":false}}"#,
+                path_json
+            )),
         ));
         // Break on line 3 (`return sum` inside `add`)
         input.push_str(&frame_req(
@@ -815,7 +817,11 @@ print(y)
         // While stopped on line 3: inspect stack, locals, evaluate expression, then continue
         input.push_str(&frame_req(5, "stackTrace", Some(r#"{"threadId":1}"#)));
         input.push_str(&frame_req(6, "scopes", Some(r#"{"frameId":1}"#)));
-        input.push_str(&frame_req(7, "variables", Some(r#"{"variablesReference":2}"#)));
+        input.push_str(&frame_req(
+            7,
+            "variables",
+            Some(r#"{"variablesReference":2}"#),
+        ));
         input.push_str(&frame_req(
             8,
             "evaluate",
@@ -845,7 +851,11 @@ print(y)
             .find(|m| dict_get_string(m, "command").as_deref() == Some("stackTrace"))
             .expect("stackTrace response");
         let stack_text = json::stringify(stack_resp).unwrap();
-        assert!(stack_text.contains("\"name\":\"add\""), "stack: {}", stack_text);
+        assert!(
+            stack_text.contains("\"name\":\"add\""),
+            "stack: {}",
+            stack_text
+        );
         assert!(
             stack_text.contains("\"name\":\"<main>\""),
             "stack: {}",
@@ -858,8 +868,16 @@ print(y)
             .find(|m| dict_get_string(m, "command").as_deref() == Some("variables"))
             .expect("variables response");
         let vars_text = json::stringify(vars_resp).unwrap();
-        assert!(vars_text.contains("\"name\":\"sum\""), "vars: {}", vars_text);
-        assert!(vars_text.contains("\"value\":\"42\""), "vars: {}", vars_text);
+        assert!(
+            vars_text.contains("\"name\":\"sum\""),
+            "vars: {}",
+            vars_text
+        );
+        assert!(
+            vars_text.contains("\"value\":\"42\""),
+            "vars: {}",
+            vars_text
+        );
 
         // Verify evaluate response computed `sum * 2` -> `84`
         let eval_resp = messages

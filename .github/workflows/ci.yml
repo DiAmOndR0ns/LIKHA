@@ -21,7 +21,10 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
 
       - name: Check compilation (zero warnings)
         run: cargo check --tests
@@ -29,12 +32,16 @@ jobs:
       - name: Run Clippy lints (zero warnings)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Run full test suite (frontend, interpreter, compiler, VM, native & LLVM IR)
+      - name: Run full test suite (frontend, interpreter, compiler, VM, native, fuzz & security)
         run: cargo test
 
-      - name: Verify CLI check, bytecode build, LLVM IR emit, and standalone native exe
+      - name: Run VS Code extension automated tests
+        run: node editors/vscode-likha/test/extension.test.js
+
+      - name: Verify CLI check, formatting, bytecode build, LLVM IR emit, and standalone native exe
         run: |
           cargo run -- check examples/v03_demo.src
+          cargo run -- fmt --check examples/hello.src
           cargo run -- build examples/v03_demo.src --release -o target/v03_demo.lbc
           cargo run -- run target/v03_demo.lbc
           cargo run -- build examples/hello.src --emit ll -o target/hello.ll

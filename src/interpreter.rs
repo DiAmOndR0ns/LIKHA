@@ -3,21 +3,32 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Literal, LogicalOp, MethodDecl, Program, Stmt, StmtKind};
+use crate::ast::{
+    BinaryOp, Expr, ExprKind, Literal, LogicalOp, MethodDecl, Program, Stmt, StmtKind,
+};
 use crate::environment::{EnvRef, Environment};
 use crate::http;
 use crate::loader;
-use crate::runtime;
+use crate::runtime::{self, MAX_CALL_DEPTH};
 use crate::value::{Builtin, ClassValue, FunctionValue, InstanceValue, Value};
-
-const MAX_CALL_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeError {
     pub message: String,
     pub line: usize,
     pub column: usize,
+}
+
+impl RuntimeError {
+    /// Returns true for host-initiated termination errors (interruption or step-budget
+    /// exhaustion) that user `try ... catch` blocks must not swallow.
+    pub fn is_uncatchable(&self) -> bool {
+        self.message == "Execution interrupted."
+            || self.message.starts_with("Execution step limit (")
+    }
 }
 
 impl fmt::Display for RuntimeError {
@@ -61,6 +72,9 @@ pub struct Interpreter<W: Write = io::Stdout> {
     call_depth: usize,
     debug_hook: Option<DebugHook>,
     debug_frames: Vec<DebugFrame>,
+    interrupt_flag: Option<Arc<AtomicBool>>,
+    max_steps: Option<u64>,
+    steps: u64,
 }
 
 impl Interpreter<io::Stdout> {
@@ -90,12 +104,51 @@ impl<W: Write> Interpreter<W> {
             call_depth: 0,
             debug_hook: None,
             debug_frames: Vec::new(),
+            interrupt_flag: None,
+            max_steps: None,
+            steps: 0,
         }
     }
 
     pub fn set_debug_hook(&mut self, hook: Option<DebugHook>) {
         self.debug_hook = hook;
         self.debug_frames.clear();
+    }
+
+    /// Attaches a cooperative interruption flag (e.g. from Ctrl-C or a timeout watchdog).
+    pub fn set_interrupt_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
+        self.interrupt_flag = flag;
+    }
+
+    /// Caps the maximum number of statement steps executed before returning a clean error.
+    pub fn set_max_steps(&mut self, max_steps: Option<u64>) {
+        self.max_steps = max_steps;
+        self.steps = 0;
+    }
+
+    fn check_execution_limits(&mut self, line: usize, column: usize) -> Result<(), RuntimeError> {
+        if self
+            .interrupt_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(RuntimeError {
+                message: "Execution interrupted.".to_string(),
+                line,
+                column,
+            });
+        }
+        if let Some(limit) = self.max_steps {
+            self.steps = self.steps.saturating_add(1);
+            if self.steps > limit {
+                return Err(RuntimeError {
+                    message: format!("Execution step limit ({}) exceeded.", limit),
+                    line,
+                    column,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Evaluates a single Likha expression string inside an existing scope (used by DAP watch/hover).
@@ -108,14 +161,12 @@ impl<W: Write> Interpreter<W> {
                     .collect::<Vec<_>>()
                     .join("; ")
             })?;
-        let program = crate::parser::Parser::new(tokens)
-            .parse()
-            .map_err(|errs| {
-                errs.into_iter()
-                    .map(|e| e.message)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })?;
+        let program = crate::parser::Parser::new(tokens).parse().map_err(|errs| {
+            errs.into_iter()
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
         let Some(stmt) = program.statements.first() else {
             return Ok(Value::Null);
         };
@@ -126,6 +177,9 @@ impl<W: Write> Interpreter<W> {
             call_depth: 0,
             debug_hook: None,
             debug_frames: Vec::new(),
+            interrupt_flag: None,
+            max_steps: Some(10_000),
+            steps: 0,
         };
         match scratch.eval_stmt_value(stmt) {
             Ok(Some(val)) => Ok(val),
@@ -147,6 +201,7 @@ impl<W: Write> Interpreter<W> {
         register_builtins(&self.env);
         self.call_depth = 0;
         self.debug_frames.clear();
+        self.steps = 0;
     }
 
     pub fn execute(&mut self, program: &Program) -> Result<(), RuntimeError> {
@@ -208,6 +263,9 @@ impl<W: Write> Interpreter<W> {
     }
 
     fn eval_stmt_flow(&mut self, stmt: &Stmt) -> Result<Flow, RuntimeError> {
+        if self.interrupt_flag.is_some() || self.max_steps.is_some() {
+            self.check_execution_limits(stmt.line, stmt.column)?;
+        }
         if self.debug_hook.is_some() && stmt.line > 0 {
             if self.debug_frames.is_empty() {
                 self.debug_frames.push(DebugFrame {
@@ -237,7 +295,8 @@ impl<W: Write> Interpreter<W> {
             }
             StmtKind::LetDestructure { names, value } => {
                 let evaluated = self.eval_expr(value)?;
-                let items = runtime::unpack_sequence(evaluated, names.len(), stmt.line, stmt.column)?;
+                let items =
+                    runtime::unpack_sequence(evaluated, names.len(), stmt.line, stmt.column)?;
                 let mut env_mut = self.env.borrow_mut();
                 for (name, item) in names.iter().zip(items) {
                     env_mut.define(name.clone(), item);
@@ -567,8 +626,12 @@ impl<W: Write> Interpreter<W> {
     ) -> Result<Flow, RuntimeError> {
         let target_val = self.eval_expr(target)?;
         let index_val = self.eval_expr(index)?;
-        let current =
-            runtime::get_index(target_val.clone(), index_val.clone(), index.line, index.column)?;
+        let current = runtime::get_index(
+            target_val.clone(),
+            index_val.clone(),
+            index.line,
+            index.column,
+        )?;
         let rhs = self.eval_expr(value)?;
         let updated = runtime::eval_binary(op, current, rhs, line, column)?;
         runtime::set_index(target_val, index_val, updated, index.line, index.column)?;
@@ -639,6 +702,7 @@ impl<W: Write> Interpreter<W> {
         let try_env = Environment::new_child(Rc::clone(&self.env));
         match self.execute_block(try_body, try_env) {
             Ok(flow) => Ok(flow),
+            Err(err) if err.is_uncatchable() => Err(err),
             Err(err) => {
                 let catch_env = Environment::new_child(Rc::clone(&self.env));
                 if let Some(var_name) = error_var {
@@ -722,11 +786,15 @@ impl<W: Write> Interpreter<W> {
         column: usize,
     ) -> Result<Flow, RuntimeError> {
         let parent_cls = if let Some(parent_name) = superclass {
-            let parent_val = self.env.borrow().get(parent_name).map_err(|err| RuntimeError {
-                message: err.to_string(),
-                line,
-                column,
-            })?;
+            let parent_val = self
+                .env
+                .borrow()
+                .get(parent_name)
+                .map_err(|err| RuntimeError {
+                    message: err.to_string(),
+                    line,
+                    column,
+                })?;
             match parent_val {
                 Value::Class(cls) => Some(cls),
                 other => {
@@ -961,10 +1029,14 @@ impl<W: Write> Interpreter<W> {
         }
 
         if self.call_depth >= MAX_CALL_DEPTH {
+            let target = match ctor_class_name {
+                Some(cls_name) => format!("{}.init", cls_name),
+                None => func.name.clone(),
+            };
             return Err(RuntimeError {
                 message: format!(
                     "Maximum call depth ({}) exceeded while calling '{}'.",
-                    MAX_CALL_DEPTH, func.name
+                    MAX_CALL_DEPTH, target
                 ),
                 line,
                 column,
@@ -1218,7 +1290,9 @@ print(\"Hi \" + user)
 
         let not_callable = run_output("let x = 5\nx()\n").unwrap_err();
         assert_eq!(not_callable.line, 2);
-        assert!(not_callable.message.contains("Cannot call value of type Number"));
+        assert!(not_callable
+            .message
+            .contains("Cannot call value of type Number"));
 
         let wrong_arity = run_output("fn f(a, b):\n    print(a)\nf(1)\n").unwrap_err();
         assert_eq!(wrong_arity.line, 3);
@@ -1228,13 +1302,19 @@ print(\"Hi \" + user)
         assert!(stack_limit.message.contains("Maximum call depth"));
 
         let bad_return = run_output("return 1\n").unwrap_err();
-        assert!(bad_return.message.contains("'return' can only be used inside a function"));
+        assert!(bad_return
+            .message
+            .contains("'return' can only be used inside a function"));
 
         let bad_break = run_output("break\n").unwrap_err();
-        assert!(bad_break.message.contains("'break' can only be used inside a loop"));
+        assert!(bad_break
+            .message
+            .contains("'break' can only be used inside a loop"));
 
         let bad_continue = run_output("continue\n").unwrap_err();
-        assert!(bad_continue.message.contains("'continue' can only be used inside a loop"));
+        assert!(bad_continue
+            .message
+            .contains("'continue' can only be used inside a loop"));
 
         let oob = run_output("let xs = [1, 2]\nprint(xs[5])\n").unwrap_err();
         assert!(oob.message.contains("out of bounds"));
