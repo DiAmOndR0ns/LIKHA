@@ -389,7 +389,7 @@ impl LlvmEmitter {
                 else_branch,
             } => {
                 let cond_val = self.emit_expr(condition)?;
-                let cond_i1 = self.to_truthy_i1(&cond_val);
+                let cond_i1 = self.emit_truthy_i1(&cond_val);
                 let then_lbl = self.fresh_label("if.then");
                 let else_lbl = self.fresh_label("if.else");
                 let end_lbl = self.fresh_label("if.end");
@@ -459,7 +459,7 @@ impl LlvmEmitter {
                 self.terminated = false;
 
                 let cond_val = self.emit_expr(condition)?;
-                let cond_i1 = self.to_truthy_i1(&cond_val);
+                let cond_i1 = self.emit_truthy_i1(&cond_val);
                 self.body.push(format!(
                     "  br i1 {}, label %{}, label %{}",
                     cond_i1, body_lbl, end_lbl
@@ -632,7 +632,7 @@ impl LlvmEmitter {
                         }),
                     },
                     UnaryOp::Not => {
-                        let b = self.to_truthy_i1(&val);
+                        let b = self.emit_truthy_i1(&val);
                         let out = self.fresh_tmp("not");
                         self.body.push(format!("  {} = xor i1 {}, true", out, b));
                         Ok(IrVal::Bool(out))
@@ -646,7 +646,7 @@ impl LlvmEmitter {
             }
             ExprKind::Logical { left, op, right } => {
                 let l_val = self.emit_expr(left)?;
-                let l_i1 = self.to_truthy_i1(&l_val);
+                let l_i1 = self.emit_truthy_i1(&l_val);
                 let rhs_lbl = self.fresh_label("logic.rhs");
                 let merge_lbl = self.fresh_label("logic.end");
 
@@ -668,7 +668,7 @@ impl LlvmEmitter {
 
                 self.body.push(format!("{}:", rhs_lbl));
                 let r_val = self.emit_expr(right)?;
-                let r_i1 = self.to_truthy_i1(&r_val);
+                let r_i1 = self.emit_truthy_i1(&r_val);
                 self.body
                     .push(format!("  store i1 {}, ptr {}", r_i1, slot));
                 self.body.push(format!("  br label %{}", merge_lbl));
@@ -1087,7 +1087,7 @@ impl LlvmEmitter {
         Ok(IrVal::Bool(out))
     }
 
-    fn to_truthy_i1(&mut self, val: &IrVal) -> String {
+    fn emit_truthy_i1(&mut self, val: &IrVal) -> String {
         match val {
             IrVal::Bool(reg) => reg.clone(),
             IrVal::Number(reg) => {

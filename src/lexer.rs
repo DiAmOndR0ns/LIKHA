@@ -230,10 +230,10 @@ impl Lexer {
     }
 
     fn number(&mut self) {
-        while self.peek().map_or(false, |c| c.is_ascii_digit()) { self.advance(); }
-        if self.peek() == Some('.') && self.peek_next().map_or(false, |c| c.is_ascii_digit()) {
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.advance(); }
+        if self.peek() == Some('.') && self.peek_next().is_some_and(|c| c.is_ascii_digit()) {
             self.advance();
-            while self.peek().map_or(false, |c| c.is_ascii_digit()) { self.advance(); }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.advance(); }
         }
         let text: String = self.chars[self.start..self.current].iter().collect();
         match text.parse::<f64>() {
@@ -330,7 +330,7 @@ impl Lexer {
     }
 
     fn identifier(&mut self) {
-        while self.peek().map_or(false, is_identifier_continue) { self.advance(); }
+        while self.peek().is_some_and(is_identifier_continue) { self.advance(); }
         let text: String = self.chars[self.start..self.current].iter().collect();
         let kind = match text.as_str() {
             "let" => TokenKind::Let,

@@ -963,7 +963,7 @@ fn find_highest_matching_version(
         }
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut compat_errors = Vec::new();
     for (ver, dir) in candidates {

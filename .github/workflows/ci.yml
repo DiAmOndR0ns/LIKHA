@@ -20,9 +20,14 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Check compilation (zero warnings)
         run: cargo check --tests
+
+      - name: Run Clippy lints (zero warnings)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Run full test suite (frontend, interpreter, compiler, VM, native & LLVM IR)
         run: cargo test

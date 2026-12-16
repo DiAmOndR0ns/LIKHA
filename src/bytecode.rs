@@ -315,13 +315,13 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
         match *inst {
             Instruction::LoadConst(idx)
             | Instruction::AddLocalConst { const_idx: idx, .. }
-            | Instruction::LoadLocalSubConst { const_idx: idx, .. } => {
-                if (idx as usize) >= const_len {
-                    return Err(BytecodeError::ValidationError(format!(
-                        "Chunk '{}' offset {}: constant index {} out of bounds (pool size {}).",
-                        chunk.name, offset, idx, const_len
-                    )));
-                }
+            | Instruction::LoadLocalSubConst { const_idx: idx, .. }
+                if (idx as usize) >= const_len =>
+            {
+                return Err(BytecodeError::ValidationError(format!(
+                    "Chunk '{}' offset {}: constant index {} out of bounds (pool size {}).",
+                    chunk.name, offset, idx, const_len
+                )));
             }
             Instruction::DefineGlobal(idx)
             | Instruction::LoadGlobal(idx)
@@ -349,16 +349,16 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
                     )))
                 }
             },
-            Instruction::LoadUpvalue(idx) | Instruction::StoreUpvalue(idx) => {
-                if (idx as usize) >= chunk.upvalues.len() {
-                    return Err(BytecodeError::ValidationError(format!(
-                        "Chunk '{}' offset {}: upvalue index {} out of bounds ({}).",
-                        chunk.name,
-                        offset,
-                        idx,
-                        chunk.upvalues.len()
-                    )));
-                }
+            Instruction::LoadUpvalue(idx) | Instruction::StoreUpvalue(idx)
+                if (idx as usize) >= chunk.upvalues.len() =>
+            {
+                return Err(BytecodeError::ValidationError(format!(
+                    "Chunk '{}' offset {}: upvalue index {} out of bounds ({}).",
+                    chunk.name,
+                    offset,
+                    idx,
+                    chunk.upvalues.len()
+                )));
             }
             Instruction::Jump(target)
             | Instruction::JumpIfFalse(target)
@@ -368,13 +368,11 @@ fn validate_chunk(chunk: &FunctionChunk) -> Result<(), BytecodeError> {
             | Instruction::IterNext {
                 exit_target: target,
                 ..
-            } => {
-                if target >= inst_len {
-                    return Err(BytecodeError::ValidationError(format!(
-                        "Chunk '{}' offset {}: jump target {} out of bounds (chunk len {}).",
-                        chunk.name, offset, target, inst_len
-                    )));
-                }
+            } if target >= inst_len => {
+                return Err(BytecodeError::ValidationError(format!(
+                    "Chunk '{}' offset {}: jump target {} out of bounds (chunk len {}).",
+                    chunk.name, offset, target, inst_len
+                )));
             }
             _ => {}
         }

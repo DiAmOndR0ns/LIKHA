@@ -121,10 +121,8 @@ pub fn suggest_similar<'a>(
             continue;
         }
         let dist = levenshtein(&target_lower, &cand.to_ascii_lowercase());
-        if dist <= max_dist {
-            if best.map_or(true, |(best_d, _)| dist < best_d) {
-                best = Some((dist, cand));
-            }
+        if dist <= max_dist && best.is_none_or(|(best_d, _)| dist < best_d) {
+            best = Some((dist, cand));
         }
     }
 

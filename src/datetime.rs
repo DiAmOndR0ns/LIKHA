@@ -121,6 +121,7 @@ pub fn parts_value(unix_secs: i64) -> Value {
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn from_parts(
     year: i64,
     month: i64,

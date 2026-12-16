@@ -453,11 +453,11 @@ impl DatabaseHandle {
     }
 }
 
-fn require_open<'a>(
-    guard: &'a Option<Connection>,
+fn require_open(
+    guard: &Option<Connection>,
     line: usize,
     column: usize,
-) -> Result<&'a Connection, RuntimeError> {
+) -> Result<&Connection, RuntimeError> {
     guard.as_ref().ok_or_else(|| RuntimeError {
         message: "Database connection is closed.".to_string(),
         line,

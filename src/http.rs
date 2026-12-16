@@ -628,15 +628,12 @@ pub fn send_http_request(
     for (k, v) in &headers {
         raw_req.push_str(&format!("{}: {}\r\n", k, v));
     }
-    if !body_str.is_empty()
-        || matches!(method_upper.as_str(), "POST" | "PUT" | "PATCH")
-    {
-        if !headers
+    if (!body_str.is_empty() || matches!(method_upper.as_str(), "POST" | "PUT" | "PATCH"))
+        && !headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        {
-            raw_req.push_str(&format!("Content-Length: {}\r\n", body_str.len()));
-        }
+    {
+        raw_req.push_str(&format!("Content-Length: {}\r\n", body_str.len()));
     }
     raw_req.push_str("\r\n");
     raw_req.push_str(&body_str);

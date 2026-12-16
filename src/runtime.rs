@@ -92,7 +92,7 @@ pub fn eval_binary(
             }),
         },
         BinaryOp::Div => match (left, right) {
-            (Value::Number(_), Value::Number(b)) if b == 0.0 => Err(RuntimeError {
+            (Value::Number(_), Value::Number(0.0)) => Err(RuntimeError {
                 message: "Division by zero.".to_string(),
                 line,
                 column,
@@ -105,7 +105,7 @@ pub fn eval_binary(
             }),
         },
         BinaryOp::Mod => match (left, right) {
-            (Value::Number(_), Value::Number(b)) if b == 0.0 => Err(RuntimeError {
+            (Value::Number(_), Value::Number(0.0)) => Err(RuntimeError {
                 message: "Modulo by zero.".to_string(),
                 line,
                 column,
@@ -1853,7 +1853,7 @@ pub fn call_builtin<W: Write>(
             Ok(Value::HttpServer(server))
         }
         Builtin::HttpServerEnableCors => {
-            if args.len() < 1 || args.len() > 2 {
+            if args.is_empty() || args.len() > 2 {
                 return Err(err(format!(
                     "server.enable_cors() expects 0 or 1 argument ([origin]), got {}.",
                     args.len().saturating_sub(1)

@@ -753,7 +753,7 @@ mod tests {
     fn formats_values_for_display() {
         assert_eq!(Value::Number(42.0).to_string(), "42");
         assert_eq!(Value::Number(-0.0).to_string(), "0");
-        assert_eq!(Value::Number(3.14).to_string(), "3.14");
+        assert_eq!(Value::Number(2.75).to_string(), "2.75");
         assert_eq!(Value::String("Romar".into()).to_string(), "Romar");
         assert_eq!(Value::Bool(true).to_string(), "true");
         assert_eq!(Value::Bool(false).to_string(), "false");

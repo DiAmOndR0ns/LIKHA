@@ -88,7 +88,7 @@ pub fn format_source(source: &str) -> Result<String, String> {
         delim_depth = next_delim_depth;
     }
 
-    while out_lines.last().map_or(false, |l| l.is_empty()) {
+    while out_lines.last().is_some_and(|l| l.is_empty()) {
         out_lines.pop();
     }
 

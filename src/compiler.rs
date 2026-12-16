@@ -143,7 +143,7 @@ impl Compiler {
             .current()
             .locals
             .last()
-            .map_or(false, |l| l.depth > target_depth)
+            .is_some_and(|l| l.depth > target_depth)
         {
             let local = self.current_mut().locals.pop().unwrap();
             if local.is_captured {

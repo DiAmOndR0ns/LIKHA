@@ -201,10 +201,10 @@ impl<R: BufRead, W: Write> DapTransport<R, W> {
             if let Some(file_name) = prog.file_name().and_then(|n| n.to_str()) {
                 let lower_name = file_name.to_ascii_lowercase();
                 for (key, set) in &self.breakpoints {
-                    if key.ends_with(&format!("/{}", lower_name)) || key == &lower_name {
-                        if set.contains(&line) {
-                            return true;
-                        }
+                    if (key.ends_with(&format!("/{}", lower_name)) || key == &lower_name)
+                        && set.contains(&line)
+                    {
+                        return true;
                     }
                 }
             }

@@ -117,7 +117,7 @@ impl ProjectManifest {
             }
         }
 
-        while kept_lines.last().map_or(false, |l| l.trim().is_empty()) {
+        while kept_lines.last().is_some_and(|l| l.trim().is_empty()) {
             kept_lines.pop();
         }
 
