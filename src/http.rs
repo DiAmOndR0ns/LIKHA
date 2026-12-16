@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -286,8 +286,7 @@ where
                             "Service Unavailable",
                             "Server concurrency limit reached; retry shortly.",
                         );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.flush();
+                        write_and_close(&mut stream, &resp);
                         let _ = accept_tx.try_send(InboundEvent::DirectHandled);
                         continue;
                     }
@@ -311,8 +310,7 @@ where
                                 {
                                     let wait = timeout.max(Duration::from_secs(10));
                                     if let Ok(raw_resp) = resp_rx.recv_timeout(wait) {
-                                        let _ = stream.write_all(raw_resp.as_bytes());
-                                        let _ = stream.flush();
+                                        write_and_close(&mut stream, &raw_resp);
                                     }
                                 }
                             }
@@ -322,8 +320,7 @@ where
                                     "Payload Too Large",
                                     &format!("Request body exceeds maximum size of {} bytes.", limit),
                                 );
-                                let _ = stream.write_all(resp.as_bytes());
-                                let _ = stream.flush();
+                                write_and_close(&mut stream, &resp);
                                 let _ = worker_tx.try_send(InboundEvent::DirectHandled);
                             }
                             ReadRequestOutcome::HeadersTooLarge => {
@@ -332,8 +329,7 @@ where
                                     "Request Header Fields Too Large",
                                     "Request headers exceed allowed count or size limit.",
                                 );
-                                let _ = stream.write_all(resp.as_bytes());
-                                let _ = stream.flush();
+                                write_and_close(&mut stream, &resp);
                                 let _ = worker_tx.try_send(InboundEvent::DirectHandled);
                             }
                             ReadRequestOutcome::Timeout => {
@@ -342,14 +338,12 @@ where
                                     "Request Timeout",
                                     "Timed out waiting for complete HTTP request.",
                                 );
-                                let _ = stream.write_all(resp.as_bytes());
-                                let _ = stream.flush();
+                                write_and_close(&mut stream, &resp);
                                 let _ = worker_tx.try_send(InboundEvent::DirectHandled);
                             }
                             ReadRequestOutcome::BadRequest(msg) => {
                                 let resp = build_json_status_response(400, "Bad Request", &msg);
-                                let _ = stream.write_all(resp.as_bytes());
-                                let _ = stream.flush();
+                                write_and_close(&mut stream, &resp);
                                 let _ = worker_tx.try_send(InboundEvent::DirectHandled);
                             }
                             ReadRequestOutcome::Empty => {}
@@ -1146,6 +1140,12 @@ fn read_parsed_request_checked(stream: &TcpStream, max_body_bytes: usize) -> Rea
         headers,
         body,
     })
+}
+
+fn write_and_close(stream: &mut TcpStream, response: &str) {
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 fn build_json_status_response(status: u16, error: &str, message: &str) -> String {

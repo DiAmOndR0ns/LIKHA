@@ -31,7 +31,11 @@ fn send_http(addr: &str, raw_request: &str) -> String {
     stream.write_all(raw_request.as_bytes()).unwrap();
     stream.flush().unwrap();
     let mut resp = String::new();
-    stream.read_to_string(&mut resp).unwrap();
+    match stream.read_to_string(&mut resp) {
+        Ok(_) => {}
+        Err(e) if !resp.is_empty() && e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => panic!("Failed reading HTTP response from {}: {}", addr, e),
+    }
     resp
 }
 
