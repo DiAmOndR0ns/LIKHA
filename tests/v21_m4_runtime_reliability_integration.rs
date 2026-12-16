@@ -1,6 +1,6 @@
 use std::fs;
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -386,11 +386,13 @@ fn runtime_http_client_handles_failed_requests_and_malformed_responses() {
     let bad_server = thread::spawn(move || {
         for i in 0..4 {
             if let Ok((mut stream, _)) = bad_listener.accept() {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
                 if i % 2 == 0 {
                     let _ = stream.write_all(b"NOT_AN_HTTP_RESPONSE\r\n\r\n");
                     let _ = stream.flush();
                 }
-                // Odd requests close immediately with 0 bytes
+                let _ = stream.shutdown(Shutdown::Write);
             }
         }
     });

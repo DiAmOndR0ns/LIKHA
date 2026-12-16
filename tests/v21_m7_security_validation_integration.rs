@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::path::Path;
 use std::thread;
 
@@ -129,8 +129,11 @@ fn security_http_client_blocks_crlf_injection_and_oom_responses() {
     let port1 = listener1.local_addr().unwrap().port();
     let srv1 = thread::spawn(move || {
         if let Ok((mut s, _)) = listener1.accept() {
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf);
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n");
             let _ = s.flush();
+            let _ = s.shutdown(Shutdown::Write);
         }
     });
     let cl_err = send_http_request(
@@ -154,9 +157,12 @@ fn security_http_client_blocks_crlf_injection_and_oom_responses() {
     let port2 = listener2.local_addr().unwrap().port();
     let srv2 = thread::spawn(move || {
         if let Ok((mut s, _)) = listener2.accept() {
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf);
             let _ =
                 s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n");
             let _ = s.flush();
+            let _ = s.shutdown(Shutdown::Write);
         }
     });
     let chunk_err = send_http_request(
